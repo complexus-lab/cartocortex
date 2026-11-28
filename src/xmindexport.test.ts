@@ -64,3 +64,12 @@ test("a map whose topics were given a side goes out as XMind's unbalanced map an
   const { roots: [auto] } = await importXmindReport(exportXmind([{ ...mk("R"), layout: "map", children: [mk("a"), mk("b"), mk("c")] }]));
   expect(auto.children.map((c) => c.side)).toEqual([undefined, undefined, undefined]); // a map that balances itself stays that way
 });
+
+test("export survives a bad picture and never builds a zip path from a topic id", () => {
+  const bad = { ...mk("x"), image: { src: "data:image/png;base64,@@@", w: 1, h: 1 } };
+  const evil = { ...mk("y"), id: "../../x", image: { src: PNG, w: 1, h: 1 } };
+  const zip = exportXmind({ ...mk("root"), children: [bad, evil] }); // does not throw
+  const text = new TextDecoder("latin1").decode(zip);
+  expect(text).toContain("resources/img0.png");
+  expect(text).not.toContain("resources/../"); // the id stays an id in content.json, never a path
+});

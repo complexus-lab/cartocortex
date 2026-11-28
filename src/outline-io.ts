@@ -20,7 +20,7 @@ function topicFrom(raw: string): Node {
   const link = /\[([^\]]*)\]\(((?:https?|mailto):[^)\s]+)\)/.exec(text);
   if (link) {
     n.link = link[2];
-    text = text.replace(link[0], link[1] || link[2]);
+    text = text.replace(link[0], () => link[1] || link[2]); // a function: "$&" in a label is not a replacement pattern
   }
   n.text = text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // any other link: keep its label

@@ -1,4 +1,4 @@
-import { Node, Rel, Summary, mapSides, parentOf } from "./model";
+import { Node, Rel, Summary, mapSides, parentOf, validImage } from "./model";
 import { MARKER_OF_ICON, fromMarkers, lostMarkers, progressMarker } from "./task";
 import { MAX_UNZIPPED, inflate, tooBig } from "./inflate";
 import { UNBALANCED, boundTopics, layoutOf, noteStructure, sidesFromRightNumber, topicStructure, resolveTopicLinks, sheetsFromXml, topicHref } from "./xmindxml";
@@ -124,8 +124,8 @@ type Out = { known: Set<string>; sums: Map<string, Summary[]>; bounds: Map<strin
 /** A topic's picture as a zip resource (its data URL decoded), or undefined if it is not one we can write. */
 function pictureOf(n: Node, out: Out): XTopic["image"] {
   const m = /^data:([^;,]+);base64,(.*)$/s.exec(n.image?.src ?? ""), ext = m && Object.keys(MIME).find((k) => MIME[k] === m[1]);
-  if (!n.image || !m || !ext) return undefined;
-  const path = `resources/${n.id}.${ext}`;
+  if (!validImage(n.image) || !m || !ext) return undefined; // a bad data URL must not make Save throw
+  const path = `resources/img${Object.keys(out.files).length}.${ext}`; // not the topic id: an id from a file could hold "../" or repeat
   out.files[path] = Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0));
   return { src: `xap:${path}`, width: n.image.w, height: n.image.h };
 }
@@ -194,7 +194,7 @@ const picturesOf = (files: Map<string, Uint8Array>, rep: Report): Pictures => {
   return (t) => {
   if (!t.image) return undefined;
   const path = (t.image.src ?? "").replace(/^xap:/, ""), bytes = files.get(path), ext = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? "";
-  const mime = MIME[ext];
+  const mime = Object.hasOwn(MIME, ext) ? MIME[ext] : undefined;
   if (!bytes || !mime) return void rep.add("images dropped");
   const src = encoded.get(path) ?? `data:${mime};base64,${base64(bytes)}`;
   encoded.set(path, src);

@@ -24,3 +24,8 @@ test("pdf has valid xref offsets", () => {
   rows.forEach((row, i) => expect(text.slice(Number(row.slice(0, 10))).startsWith(`${i + 1} 0 obj`)).toBe(true));
   expect(Number(text.split("startxref\n")[1].split("\n")[0])).toBe(text.indexOf("xref\n0 6"));
 });
+
+test("control characters XML forbids never reach the SVG", () => {
+  const r = { ...mk("root"), children: [mk("a\u000bb")] };
+  expect(mapSvg(r, layout(r), () => "#000").svg).not.toContain("\u000b");
+});

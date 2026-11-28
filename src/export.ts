@@ -1,5 +1,6 @@
 import { Box, Node, findNode, mirrorPath, thumbW, unflip, validImage, visibleIds } from "./model";
 import { summaryD, summaryGeo } from "./summary";
+import { escXml } from "./xmindxml";
 import { progressText } from "./task";
 import { runsSvg, validRuns } from "./rich";
 import { hex } from "./textstyle";
@@ -69,7 +70,7 @@ export function relD(f: Box, t: Box) {
   return `M${a.x} ${a.y} Q${cx} ${cy} ${z.x} ${z.y}`;
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+const esc = escXml; // also drops the control characters XML forbids, which would make the SVG unreadable
 
 /** Standalone light-theme SVG of the whole visible map. */
 export function mapSvg(root: Node, boxes: Box[], rawColorOf: (b: Box) => string) {

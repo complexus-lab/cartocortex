@@ -30,7 +30,7 @@ export const MARKER_OF_ICON: Record<string, string> = { "⭐": "star-red", "🚩
 /** Priority, progress and the first icon from XMind marker ids; other markers (smileys, arrows, people…) have no counterpart. */
 export function fromMarkers(ids: string[]): { priority?: number; progress?: number; icon?: string } {
   const prio = ids.map((id) => /^priority-(\d)$/.exec(id)?.[1]).find(Boolean);
-  const prog = ids.find((id) => id in XM_PROGRESS);
+  const prog = ids.find((id) => Object.hasOwn(XM_PROGRESS, id));
   const icon = ids.map((id) => ICON_OF_MARKER.find(([re]) => re.test(id))?.[1]).find(Boolean);
   return { ...(prio ? { priority: Number(prio) } : {}), ...(prog ? { progress: XM_PROGRESS[prog] } : {}), ...(icon ? { icon } : {}) };
 }

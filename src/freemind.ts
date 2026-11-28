@@ -99,7 +99,7 @@ function nodeFromXml(x: XNode, ids: Map<string, string>, raw: Map<XNode, string>
   const noteHook = x.children.find((c) => c.name === "hook" && attr(c, "NAME") === "map/Note"); // FreeMind 0.9
   const icons = x.children.filter((c) => c.name === "icon").map((c) => attr(c, "BUILTIN") ?? "");
   const prio = icons.map((b) => /^full-(\d+)$/.exec(b)?.[1]).find(Boolean);
-  const prog = icons.map((b) => PROGRESS[b]).find((p) => p !== undefined);
+  const prog = icons.map((b) => (Object.hasOwn(PROGRESS, b) ? PROGRESS[b] : undefined)).find((p) => p !== undefined);
   const text = nodeRich ? htmlText(nodeRich, raw) : attr(x, "TEXT") ?? "";
   const note = noteRich ? htmlText(noteRich, raw) : noteHook ? (kid(noteHook, "text")?.text ?? "").trim() : "";
   const fill = hexColor(attr(x, "BACKGROUND_COLOR"));

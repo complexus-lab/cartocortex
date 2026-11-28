@@ -138,7 +138,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     walk(s.root);
     return m;
   }, [s.root]);
-  const hits = useMemo(() => search(s.root, q).filter((id) => byId[id]), [s.root, q, byId]);
+  const hits = useMemo(() => search(s.root, q), [s.root, q]); // topics under a collapsed branch count too: finding one opens the branch
   const colorOf = (b: Box) => byNode[b.id].color ?? (b.branch < 0 ? theme.root : theme.palette[b.branch % theme.palette.length]);
   const selNode = byNode[s.sel];
   // Selected topics in layout order. The primary topic (`s.sel`) is always part of it.
@@ -462,7 +462,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     if (!hits.length) return;
     const i = (hit + 1) % hits.length;
     setHit(i);
-    setS((p) => ({ ...p, sel: hits[i] }));
+    setS((p) => ({ ...p, root: reveal(p.root, hits[i]), sel: hits[i] }));
   };
 
   // Keyboard-first editing (XMind-style).
@@ -991,7 +991,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
             {!multi && (
               <>
             <label>Link</label>
-            <input defaultValue={selNode.link ?? ""} placeholder="https://…" onBlur={(e) => e.target.value !== (selNode.link ?? "") && setNode({ link: e.target.value || undefined })} />
+            <input key={selNode.link ?? ""} defaultValue={selNode.link ?? ""} placeholder="https://…" onBlur={(e) => e.target.value !== (selNode.link ?? "") && setNode({ link: e.target.value || undefined })} />
             {selNode.link && <button onClick={() => openLink(selNode.link!)}>Open link ↗</button>}
             <label>Link to a topic</label>
             <div className="row">
@@ -1011,6 +1011,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
             </div>
             <label>Notes</label>
             <RichEdit
+              key={`${selNode.note ?? ""}\u0000${selNode.noteRuns ? JSON.stringify(selNode.noteRuns) : ""}`} // an undo changes the model: show it, so a blur cannot write the old text back
               multiline
               className="notes"
               text={selNode.note ?? ""}

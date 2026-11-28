@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { normalizeUrl } from "./links";
 import { mk, widthOf } from "./model";
-import { prioColors, progressMarker, progressText } from "./task";
+import { fromMarkers, prioColors, progressMarker, progressText } from "./task";
 import { exportXmind, importXmind } from "./xmind";
 
 test("normalizeUrl opens only safe schemes", () => {
@@ -32,4 +32,8 @@ test("xmind round trip keeps priority and progress", async () => {
   expect(back.children[1]).toMatchObject({ progress: 100 });
   expect(back.children[1].priority).toBeUndefined();
   expect(back.children[2].progress).toBeUndefined();
+});
+
+test("marker ids that are Object.prototype keys are not progress", () => {
+  expect(fromMarkers(["constructor", "toString"]).progress).toBeUndefined();
 });

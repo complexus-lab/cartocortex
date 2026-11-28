@@ -92,3 +92,8 @@ test("a long heading line is parsed in linear time", () => {
   expect(Date.now() - t).toBeLessThan(1000);
   expect(fromMarkdown("# Title ##\n- kid").text).toBe("Title");
 });
+
+test("a link label keeps $ patterns literally", () => {
+  expect(fromMarkdown("# R\n- [cost $& x](http://a.com)").children[0].text).toBe("cost $& x");
+  expect(fromMarkdown("# R\n- [a $' b](http://a.com) tail").children[0].text).toBe("a $' b tail");
+});
