@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { bookJson, parseBook, sheetTitle } from "./book";
-import { mk } from "./model";
+import { layout, mk } from "./model";
 import { exportXmind, importXmindSheets } from "./xmind";
 
 test("parseBook reads sheet lists and older single-root files", () => {
@@ -29,4 +29,14 @@ test("xmind export/import keeps every sheet and its title", async () => {
   expect(back.map((r) => r.text)).toEqual(["One", "Two"]);
   expect(back[0].children[0].text).toBe("x");
   expect(back.map((r, i) => sheetTitle(r, i))).toEqual(["First", "Two"]);
+});
+
+test("parseBook repairs malformed topics below the root instead of letting layout throw", () => {
+  const book = parseBook('{"id":"a","children":[{"id":"b"},{"id":"b","text":5,"children":[null,{"id":"c","text":"x"}]},7]}');
+  const root = book.roots[0];
+  expect(root.text).toBe("");
+  expect(root.children.map((c) => c.text)).toEqual(["", ""]);
+  const ids = [root.id, ...root.children.flatMap((c) => [c.id, ...c.children.map((g) => g.id)])];
+  expect(new Set(ids).size).toBe(ids.length); // the repeated "b" got a new id
+  expect(() => layout(root)).not.toThrow();
 });

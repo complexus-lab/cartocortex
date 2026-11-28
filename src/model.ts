@@ -477,7 +477,8 @@ export const toMarkdown = (n: Node, depth = 0): string =>
 
 /** Arrow-key navigation over the visible layout. */
 export function neighbour(root: Node, boxes: Box[], id: string, dir: "left" | "right" | "up" | "down"): string {
-  const me = boxes.find((b) => b.id === id)!;
+  const me = boxes.find((b) => b.id === id);
+  if (!me) return id; // the selection is hidden under a collapsed branch: nowhere to go from it
   // A topic whose branch has a structure of its own opens it with the arrow that points into that structure.
   const kid = boxes.find((b) => b.parent === id);
   if (kid && kid.flow !== me.flow && !findNode(root, id)!.collapsed) {

@@ -49,12 +49,12 @@ export function fromMarkdown(src: string, fallbackTitle = "Imported map"): Node 
     }
     if (fenced || !raw.trim() || /^\s*([-*_])(\s*\1){2,}\s*$/.test(raw)) continue; // code, blank lines, rules
     let level: number, label: string;
-    const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(raw);
+    const h = /^(#{1,6})\s+(.*)$/.exec(raw);
     const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(raw);
     if (h) {
       heading = h[1].length;
       level = heading;
-      label = h[2];
+      label = h[2].trimEnd().replace(/#+$/, "").trimEnd(); // closing hashes, without a backtracking regex
       indents.length = 0;
     } else if (li) {
       const width = [...li[1]].reduce((w, c) => w + (c === "\t" ? 4 : 1), 0);

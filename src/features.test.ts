@@ -44,3 +44,13 @@ test("xmind round trip keeps text, notes, links, folding and structure", async (
   expect(back.children[0].children[0].text).toBe("c");
   expect(back.children[1].text).toBe("b");
 });
+
+test("arrow keys from a selection hidden under a collapsed branch stay put instead of throwing", () => {
+  const [a, kid] = [mk("a"), mk("kid")];
+  let r = mk("root");
+  r = addChild(r, r.id, a);
+  r = addChild(r, a.id, kid);
+  r = patch(r, a.id, { collapsed: true });
+  const boxes = layout(r);
+  for (const dir of ["left", "right", "up", "down"] as const) expect(neighbour(r, boxes, kid.id, dir)).toBe(kid.id);
+});

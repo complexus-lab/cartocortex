@@ -85,3 +85,10 @@ test("documents open and save by extension: .opml and .md", async () => {
   expect(tree(back.roots[0])).toEqual(["Root", ["a"]]);
   expect((await parseDoc("flat.md", new TextEncoder().encode("- a\n- b"))).roots[0].text).toBe("flat"); // named after the file
 });
+
+test("a long heading line is parsed in linear time", () => {
+  const t = Date.now();
+  fromMarkdown("# a" + " ".repeat(50000) + "x ##");
+  expect(Date.now() - t).toBeLessThan(1000);
+  expect(fromMarkdown("# Title ##\n- kid").text).toBe("Title");
+});
