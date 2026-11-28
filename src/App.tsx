@@ -27,6 +27,7 @@ type S = { root: Node; past: Node[]; future: Node[]; sel: string; edit: string |
 type Hist = { past: Node[]; future: Node[]; sel: string };
 // Sheets. The open sheet lives in `S`; `roots[cur]` here is stale until the sheet is parked (see `park` below).
 type Sheets = { roots: Node[]; hist: Hist[]; cur: number };
+const MAX_UNDO = 200; // each step keeps a version of the tree alive
 const emptyHist = (r: Node): Hist => ({ past: [], future: [], sel: r.id });
 
 const THEMES: Record<string, { name: string; root: string; accent: string; palette: string[] }> = {
@@ -179,16 +180,21 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   const commit = (fn: (r: Node) => Node, sel?: string, edit: string | null = null) =>
     setS((p) => {
       const root = fn(p.root);
-      return root === p.root ? p : { root, past: [...p.past, p.root], future: [], sel: sel ?? p.sel, edit };
+      return root === p.root ? p : { root, past: [...p.past.slice(-(MAX_UNDO - 1)), p.root], future: [], sel: sel ?? p.sel, edit };
     });
   const setNode = (p: Partial<Node>) => commit((r) => patchAll(r, ids, p));
   const setDocProp = (p: Partial<Node>) => commit((r) => patch(r, r.id, p));
   // Links between topics: which sheet holds the target, and the target itself, if it still exists.
-  const where = (id: string) => {
-    const roots = park().roots;
-    const sheet = roots.findIndex((r) => findNode(r, id));
-    return sheet < 0 ? null : { sheet, node: findNode(roots[sheet], id)! };
-  };
+  const topicIndex = useMemo(() => {
+    const m = new Map<string, { sheet: number; node: Node }>();
+    const walk = (n: Node, sheet: number) => {
+      if (!m.has(n.id)) m.set(n.id, { sheet, node: n });
+      n.children.forEach((c) => walk(c, sheet));
+    };
+    sheets.roots.forEach((r, i) => walk(i === sheets.cur ? s.root : r, i)); // the open sheet is the live one
+    return m;
+  }, [sheets.roots, sheets.cur, s.root]);
+  const where = (id: string) => topicIndex.get(id) ?? null;
   const goTo = (id: string) => {
     const at = where(id);
     if (!at) return;
@@ -211,7 +217,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     setS((p) => {
       const [root, ...future] = p.future;
       if (!root) return p;
-      return { root, past: [...p.past, p.root], future, sel: findNode(root, p.sel) ? p.sel : root.id, edit: null };
+      return { root, past: [...p.past.slice(-(MAX_UNDO - 1)), p.root], future, sel: findNode(root, p.sel) ? p.sel : root.id, edit: null };
     });
 
   const newChild = () => {
@@ -553,7 +559,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
       setDragging(null);
       if (!moved) return;
       const under = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>("[data-id]")?.dataset.id;
-      setS((p) => ({ ...p, root: under && under !== b.id ? moveAll(p.root, [b.id], under) : p.root, past: [...p.past, startRoot], future: [] }));
+      setS((p) => ({ ...p, root: under && under !== b.id ? moveAll(p.root, [b.id], under) : p.root, past: [...p.past.slice(-(MAX_UNDO - 1)), startRoot], future: [] }));
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);

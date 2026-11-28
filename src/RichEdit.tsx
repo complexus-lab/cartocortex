@@ -1,4 +1,4 @@
-import { CSSProperties, useEffect, useRef } from "react";
+import { CSSProperties, useEffect, useLayoutEffect, useRef } from "react";
 import { DomLike, Run, fromDom, isStyled, plainOf, toHtml, validRuns } from "./rich";
 
 type Props = {
@@ -21,6 +21,27 @@ type Props = {
 export default function RichEdit({ text, runs, multiline, autoFocus, placeholder, className, style, onCommit, onCancel }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const cancelled = useRef(false);
+  const typed = useRef(false); // edited since the last commit
+  const latest = useRef({ text, runs, onCommit });
+  latest.current = { text, runs, onCommit };
+
+  /** Turn the DOM back into a commit: text and runs, and whether they differ from the props. */
+  const commitNow = (el: HTMLDivElement) => {
+    const { text, runs, onCommit } = latest.current;
+    const found = fromDom(el as unknown as DomLike, !!multiline);
+    const now = { text: plainOf(found), runs: isStyled(found) ? found : undefined };
+    const before = validRuns(text, runs);
+    const changed = now.text !== text || JSON.stringify(now.runs ?? null) !== JSON.stringify(before && isStyled(before) ? before : null);
+    typed.current = false;
+    onCommit(now.text, now.runs, changed);
+  };
+  // Clicking elsewhere can unmount the editor before the browser sends blur: keep what was typed.
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    return () => {
+      if (typed.current && !cancelled.current) commitNow(el);
+    };
+  }, []);
 
   // Fill once on mount: React must not manage the children of a contenteditable.
   useEffect(() => {
@@ -36,11 +57,6 @@ export default function RichEdit({ text, runs, multiline, autoFocus, placeholder
     }
   }, []);
 
-  const read = () => {
-    const found = fromDom(ref.current as unknown as DomLike, !!multiline);
-    return { text: plainOf(found), runs: isStyled(found) ? found : undefined };
-  };
-
   return (
     <div
       ref={ref}
@@ -52,12 +68,9 @@ export default function RichEdit({ text, runs, multiline, autoFocus, placeholder
       role="textbox"
       aria-multiline={!!multiline}
       data-placeholder={placeholder}
+      onInput={() => (typed.current = true)}
       onBlur={() => {
-        if (cancelled.current) return;
-        const now = read();
-        const before = validRuns(text, runs);
-        const changed = now.text !== text || JSON.stringify(now.runs ?? null) !== JSON.stringify(before && isStyled(before) ? before : null);
-        onCommit(now.text, now.runs, changed);
+        if (!cancelled.current) commitNow(ref.current!);
       }}
       onKeyDown={(e) => {
         e.stopPropagation(); // the canvas shortcuts must not see keys typed here

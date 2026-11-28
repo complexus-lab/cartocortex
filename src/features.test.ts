@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { addChild, clone, layout, mk, neighbour, patch, search, visibleIds } from "./model";
+import { addChild, clone, layout, mk, neighbour, patch, remove, search, visibleIds } from "./model";
 import { exportXmind, importXmind } from "./xmind";
 
 const sample = () => {
@@ -53,4 +53,23 @@ test("arrow keys from a selection hidden under a collapsed branch stay put inste
   r = patch(r, a.id, { collapsed: true });
   const boxes = layout(r);
   for (const dir of ["left", "right", "up", "down"] as const) expect(neighbour(r, boxes, kid.id, dir)).toBe(kid.id);
+});
+
+import { moveTo, patchAll, removeAll } from "./model";
+
+test("edits share untouched subtrees and a no-op returns the same tree", () => {
+  const [a, b, a1, b1] = [mk("a"), mk("b"), mk("a1"), mk("b1")];
+  let r = mk("root");
+  r = addChild(addChild(addChild(addChild(r, r.id, a), r.id, b), a.id, a1), b.id, b1);
+  const p = patch(r, a1.id, { text: "changed" });
+  expect(p.children[1]).toBe(r.children[1]); // b's branch is the very same object
+  expect(patch(r, a1.id, { text: "a1" })).toBe(r); // nothing to change: no new version
+  expect(remove(r, "nope")).toBe(r);
+  expect(moveTo(r, a.id, "nope")).toBe(r); // an unknown target keeps the topic where it is
+  const both = patchAll(r, [a1.id, b1.id], { bold: true });
+  expect([both.children[0].children[0].bold, both.children[1].children[0].bold]).toEqual([true, true]);
+  const gone = removeAll(r, [a.id, b1.id, r.id]); // the root is never removed
+  expect(gone.id).toBe(r.id);
+  expect(gone.children.map((c) => c.text)).toEqual(["b"]);
+  expect(gone.children[0].children).toEqual([]);
 });
