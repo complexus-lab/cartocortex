@@ -9,11 +9,14 @@ type Scan = Store & Pick<Storage, "length" | "key">;
 // Tabs after the first keep a copy of their document only while it holds unsaved changes.
 const TAB_PREFIX = "mindmap.autosave.tab.";
 
-export const saveTab = (id: number, json: string, store: Store = localStorage) => {
+/** False when the copy could not be written; the older copy is then removed too, so a restore never offers stale work. */
+export const saveTab = (id: number, json: string, store: Store = localStorage): boolean => {
   try {
     store.setItem(TAB_PREFIX + id, json);
+    return true;
   } catch {
-    /* storage unavailable or full: recovery is best-effort */
+    clearTab(id, store);
+    return false;
   }
 };
 

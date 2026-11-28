@@ -44,3 +44,11 @@ test("a throwing store lists nothing", () => {
   expect(() => saveTab(1, "x", bad)).not.toThrow();
   expect(leftTabs(bad)).toEqual([]);
 });
+
+test("saveTab reports a full store and drops the older copy", () => {
+  const s = memory();
+  expect(saveTab(3, "old", s)).toBe(true);
+  s.setItem = () => { throw new Error("quota"); };
+  expect(saveTab(3, "new", s)).toBe(false);
+  expect(leftTabs({ ...s, length: s.m.size, key: (i) => [...s.m.keys()][i] ?? null })).toEqual([]); // no stale copy is offered
+});

@@ -99,6 +99,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   const [docName, setDocName] = useState<string | null>(null); // file name of an imported map (it has no path to save back to)
   const [docPath, setDocPath] = useState<string | null>(null); // where the document lives on disk (desktop app)
   const [dirty, setDirty] = useState(false); // changed since it was last saved or opened
+  const [autosaveOff, setAutosaveOff] = useState(false); // the recovery copy could not be written (storage full): only a saved file is safe
   const [recent, setRecent] = useState<string[]>(loadRecent);
   const savedJson = useRef<string | null>(restored || (primary && wasUnsaved()) ? "" : null); // the document as last saved or opened; "" when an autosave restored unsaved work, which then counts as changed
   const dirtyRef = useRef(false);
@@ -156,20 +157,23 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
 
   useEffect(() => {
     const json = bookJson(park().roots, sheets.cur);
+    let stored = true;
     try {
       if (primary) localStorage.setItem(KEY, json);
     } catch {
-      /* storage unavailable: autosave is best-effort */
+      stored = false; // storage full or unavailable: drop the older copy so a restore never offers stale work
+      try { localStorage.removeItem(KEY); } catch { /* best-effort */ }
     }
     savedJson.current ??= json; // the first document counts as saved
     const changed = json !== savedJson.current;
-    if (!primary) changed ? saveTab(tabId, json) : clearTab(tabId); // other tabs keep a copy only while they hold unsaved changes
+    if (!primary) changed ? (stored = saveTab(tabId, json)) : clearTab(tabId); // other tabs keep a copy only while they hold unsaved changes
+    setAutosaveOff(!stored);
     setDirty(changed);
   }, [s.root, sheets]);
 
   useEffect(() => {
-    if (primary) setUnsaved(dirty); // lets the next launch know whether the autosave holds unsaved work
-  }, [dirty]);
+    if (primary) setUnsaved(dirty && !autosaveOff); // lets the next launch know whether the autosave holds unsaved work
+  }, [dirty, autosaveOff]);
 
   /** Apply an edit to the tree, recording undo history. */
   const commit = (fn: (r: Node) => Node, sel?: string, edit: string | null = null) =>
@@ -669,6 +673,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
           }}
         />
         <button className={dirty ? "on" : ""} onClick={() => saveDoc()} title={dirty ? "Save: unsaved changes (⌘S)" : "Save (⌘S)"}>Save</button>
+        {autosaveOff && <span className="warn" title="The browser storage is full, so no recovery copy is kept. Save to a file.">Autosave is off: save to a file</span>}
       </div>
       <div className="tabs">
         {sheets.roots.map((r0, i) => {

@@ -1,5 +1,6 @@
 import { Node, Rel, Summary, mapSides, parentOf } from "./model";
 import { MARKER_OF_ICON, fromMarkers, lostMarkers, progressMarker } from "./task";
+import { MAX_UNZIPPED, inflate, tooBig } from "./inflate";
 import { UNBALANCED, boundTopics, layoutOf, noteStructure, sidesFromRightNumber, topicStructure, resolveTopicLinks, sheetsFromXml, topicHref } from "./xmindxml";
 import { hex } from "./textstyle";
 import { Report } from "./importreport";
@@ -58,29 +59,7 @@ export function zip(files: Record<string, string | Uint8Array>): Uint8Array {
   return out;
 }
 
-/** The most a zip may unpack to, in total: a few KB of deflate can claim gigabytes, and a map file is untrusted input. */
-export const MAX_UNZIPPED = 64 * 1024 * 1024;
-
-/** Inflate `b`, giving up as soon as the output would pass `room` bytes. */
-async function inflate(b: Uint8Array, room: number): Promise<Uint8Array> {
-  const reader = new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
-  const parts: Uint8Array[] = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if ((n += value.length) > room) (await reader.cancel(), tooBig());
-    parts.push(value);
-  }
-  const out = new Uint8Array(n);
-  let at = 0;
-  for (const p of parts) (out.set(p, at), (at += p.length));
-  return out;
-}
-
-const tooBig = (): never => {
-  throw new Error(`this file unpacks to more than ${MAX_UNZIPPED / 1024 / 1024} MB, which Cartocortex refuses to open`);
-};
+export { MAX_UNZIPPED };
 
 export async function unzip(b: Uint8Array): Promise<Map<string, Uint8Array>> {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -190,6 +169,7 @@ const HANDLED_STYLE = new Set(["fo:font-weight", "fo:font-style", "fo:text-decor
 
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
 const DATA_URL_BUDGET = 700_000; // the same ceiling a picture added in the editor is held to
+const IMPORT_IMAGE_BUDGET = 20_000_000; // all pictures of one import together: topics may share one file, but each copy is saved in the map
 
 const base64 = (b: Uint8Array) => {
   let s = "";
@@ -208,15 +188,20 @@ const svgSize = (text: string) => {
 /** Looks a topic's picture up in the zip's resources and embeds it; undefined (and counted in the report) when it cannot be. */
 type Pictures = (t: XTopic) => Node["image"] | undefined;
 
-const picturesOf = (files: Map<string, Uint8Array>, rep: Report): Pictures => (t) => {
+const picturesOf = (files: Map<string, Uint8Array>, rep: Report): Pictures => {
+  const encoded = new Map<string, string>(); // one base64 string per resource, shared by every topic that shows it
+  let spent = 0;
+  return (t) => {
   if (!t.image) return undefined;
   const path = (t.image.src ?? "").replace(/^xap:/, ""), bytes = files.get(path), ext = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? "";
   const mime = MIME[ext];
   if (!bytes || !mime) return void rep.add("images dropped");
-  const src = `data:${mime};base64,${base64(bytes)}`;
-  if (src.length > DATA_URL_BUDGET) return void rep.add("images too large to embed dropped");
+  const src = encoded.get(path) ?? `data:${mime};base64,${base64(bytes)}`;
+  encoded.set(path, src);
+  if (src.length > DATA_URL_BUDGET || (spent += src.length) > IMPORT_IMAGE_BUDGET) return void rep.add("images too large to embed dropped");
   const size = ext === "svg" ? svgSize(dec.decode(bytes)) : { w: t.image.width, h: t.image.height };
   return { src, w: Math.max(1, Math.round(size.w || 100)), h: Math.max(1, Math.round(size.h || 100)) };
+  };
 };
 
 /** Summaries and boundaries found while reading topics; both live on the root of a sheet. */

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { MAX_UNZIPPED, exportXmind, importXmind } from "./xmind";
+import { MAX_UNZIPPED, exportXmind, importXmind, importXmindReport } from "./xmind";
+import { fromFreemindBytes } from "./freemind";
 import { mk } from "./model";
 
 /** A one-entry zip whose entry is deflated, claiming `claimed` bytes once unpacked. */
@@ -37,3 +38,21 @@ test("ordinary maps still open", async () => {
   const back = await importXmind(exportXmind({ ...mk("Plan"), children: [mk("a"), mk("b")] }));
   expect(back.children.map((c) => c.text)).toEqual(["a", "b"]);
 });
+
+test("a gzip .mm bomb is stopped while it unpacks", async () => {
+  const zeros = new Uint8Array(MAX_UNZIPPED + 1024 * 1024);
+  const gz = new Uint8Array(await new Response(new Blob([zeros]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
+  expect(gz.length).toBeLessThan(1024 * 1024);
+  await expect(fromFreemindBytes(gz)).rejects.toThrow(/unpacks to more than/);
+}, 30000);
+
+test("pictures of one import share a total budget", async () => {
+  const pic = { src: "data:image/png;base64," + "A".repeat(600_000), w: 10, h: 10 };
+  const root = { ...mk("r"), children: Array.from({ length: 60 }, (_, i) => ({ ...mk(`t${i}`), image: pic })) };
+  const { roots, lost } = await importXmindReport(exportXmind(root));
+  const kept = roots[0].children.filter((c) => c.image).length;
+  expect(kept).toBeGreaterThan(0);
+  expect(kept).toBeLessThan(60);
+  expect(kept * 600_000).toBeLessThanOrEqual(20_000_000);
+  expect(lost.join(" ")).toMatch(/images too large/);
+}, 30000);

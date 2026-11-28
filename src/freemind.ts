@@ -1,4 +1,5 @@
 import { Node, mapSides } from "./model";
+import { MAX_UNZIPPED, inflate } from "./inflate";
 import { decode, parseXml, resolveTopicLinks, XNode, escXml } from "./xmindxml";
 
 // Reader and writer for the FreeMind / Freeplane .mm format: plain XML, or the gzip FreeMind also writes
@@ -149,8 +150,7 @@ export function fromFreemind(src: string): Node[] {
 /** A .mm file: plain XML, or gzip (magic bytes 1f 8b). */
 export async function fromFreemindBytes(bytes: Uint8Array): Promise<Node[]> {
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return fromFreemind(new TextDecoder().decode(bytes));
-  const text = await new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
-  return fromFreemind(text);
+  return fromFreemind(new TextDecoder().decode(await inflate(bytes, MAX_UNZIPPED, "gzip"))); // capped: a small gzip can claim gigabytes
 }
 
 const esc = escXml;
