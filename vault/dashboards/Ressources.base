@@ -1,0 +1,7 @@
+filters:
+  and:
+    - 'type == "ressource"'
+views:
+  - type: table
+    name: Ressources
+    order: [file.name, auteur, status, tags, created]

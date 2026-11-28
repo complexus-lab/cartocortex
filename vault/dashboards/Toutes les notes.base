@@ -1,0 +1,18 @@
+filters:
+  and:
+    - 'file.ext == "md"'
+    - 'file.hasProperty("type")'
+    - '!file.inFolder("templates")'
+views:
+  - type: table
+    name: Par mise à jour
+    order: [file.name, type, status, tags, updated]
+    sort:
+      - property: updated
+        direction: DESC
+  - type: table
+    name: Graines à développer
+    filters:
+      and:
+        - 'status == "graine"'
+    order: [file.name, tags, created]

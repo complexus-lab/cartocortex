@@ -1,0 +1,11 @@
+filters:
+  or:
+    - 'file.inFolder("00-inbox")'
+    - 'file.hasTag("a-traiter")'
+views:
+  - type: table
+    name: Inbox
+    order: [file.name, created, file.folder]
+    sort:
+      - property: created
+        direction: ASC

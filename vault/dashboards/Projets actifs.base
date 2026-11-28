@@ -1,0 +1,11 @@
+filters:
+  and:
+    - 'type == "projet"'
+    - 'status != "termine"'
+views:
+  - type: table
+    name: Projets
+    order: [file.name, status, echeance, updated]
+    sort:
+      - property: echeance
+        direction: ASC
