@@ -56,3 +56,11 @@ test("pictures of one import share a total budget", async () => {
   expect(kept * 600_000).toBeLessThanOrEqual(20_000_000);
   expect(lost.join(" ")).toMatch(/images too large/);
 }, 30000);
+
+test("a zip whose local header points outside the file is reported as corrupt", async () => {
+  const good = exportXmind(mk("x"));
+  const at = [...good.keys()].find((i) => new DataView(good.buffer).getUint32(i, true) === 0x02014b50)!;
+  const bad = good.slice();
+  new DataView(bad.buffer).setUint32(at + 42, bad.length + 100, true); // offset of the entry's local header
+  await expect(importXmind(bad)).rejects.toThrow("corrupt zip file");
+});

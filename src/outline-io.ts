@@ -1,5 +1,6 @@
 import { Node, mk } from "./model";
 import { XNode, parseXml } from "./xmindxml";
+import { normalizeUrl } from "./links";
 
 // Outline formats: Markdown (headings and nested lists) and OPML 2.0, the exchange format of outliners.
 
@@ -80,13 +81,16 @@ export function fromOpml(src: string): Node {
   const doc = parseXml(src);
   const body = doc.children.find((c) => c.name === "body");
   if (!body) throw new Error("not an OPML file (no body)");
-  const conv = (o: XNode): Node => ({
-    ...mk(o.attrs.text ?? o.attrs.title ?? ""),
-    children: o.children.filter((c) => c.name === "outline").map(conv),
-    ...((o.attrs.url ?? o.attrs.htmlUrl ?? o.attrs.xmlUrl) ? { link: o.attrs.url ?? o.attrs.htmlUrl ?? o.attrs.xmlUrl } : {}),
-    ...(o.attrs._note ? { note: o.attrs._note } : {}),
-    ...(o.attrs._status === "checked" ? { progress: 100 } : {}),
-  });
+  const conv = (o: XNode): Node => {
+    const url = o.attrs.url ?? o.attrs.htmlUrl ?? o.attrs.xmlUrl ?? "";
+    return {
+      ...mk(o.attrs.text ?? o.attrs.title ?? ""),
+      children: o.children.filter((c) => c.name === "outline").map(conv),
+      ...(normalizeUrl(url) ? { link: url } : {}), // only links that are safe to open
+      ...(o.attrs._note ? { note: o.attrs._note } : {}),
+      ...(o.attrs._status === "checked" ? { progress: 100 } : {}),
+    };
+  };
   const title = doc.children.find((c) => c.name === "head")?.children.find((c) => c.name === "title")?.text.trim();
   return finish(body.children.filter((c) => c.name === "outline").map(conv), title || "Imported map");
 }

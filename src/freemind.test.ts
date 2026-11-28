@@ -104,3 +104,10 @@ test("a FreeMind map with unequal sides keeps each topic on its side, there and 
   const [back] = fromFreemind(toFreemind([root]));
   expect(back.children.map((c) => c.side)).toEqual(["left", "right", "left", "left"]);
 });
+
+test("a FreeMind note drops head styles, and an unsafe LINK is not kept", () => {
+  const mm = '<map version="1.0.1"><node TEXT="r" LINK="javascript:alert(1)"><richcontent TYPE="NOTE"><html><head><style>p{margin-top:0}</style></head><body><p>real note</p></body></html></richcontent></node></map>';
+  const [root] = fromFreemind(mm);
+  expect(root.note).toBe("real note");
+  expect(root.link).toBeUndefined();
+});

@@ -156,7 +156,8 @@ export const clone = (n: Node): Node => {
 /** `n` plus every descendant that is currently visible (not hidden under a collapsed node). */
 export const visibleIds = (n: Node): string[] => [n.id, ...(n.collapsed ? [] : n.children.flatMap(visibleIds))];
 
-const H = 34, GAP_X = 56, GAP_Y = 12;
+export const H = 34;
+const GAP_X = 56, GAP_Y = 12;
 export const widthOf = (n: Node) =>
   Math.max(56, [...n.text].length * (n.bold ? 9.2 : 8.5) + 28 + (n.icon ? 22 : 0) + (validImage(n.image) ? thumbW(n.image) + 6 : 0) + (n.priority ? 24 : 0) + (n.progress != null ? 24 : 0) + (n.note ? 20 : 0) + (n.link ? 20 : 0));
 

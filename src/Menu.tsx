@@ -10,9 +10,9 @@ export function Menu({ label, items, title }: { label: string; items: MenuItem[]
     if (!open) return;
     const away = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
     const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
-    document.addEventListener("pointerdown", away);
+    document.addEventListener("pointerdown", away, true); // capture: a topic or label that stops the event must still close the menu
     document.addEventListener("keydown", esc);
-    return () => (document.removeEventListener("pointerdown", away), document.removeEventListener("keydown", esc));
+    return () => (document.removeEventListener("pointerdown", away, true), document.removeEventListener("keydown", esc));
   }, [open]);
   return (
     <div className="menu" ref={box}>

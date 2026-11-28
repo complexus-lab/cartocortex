@@ -3,6 +3,7 @@ import { MARKER_OF_ICON, fromMarkers, lostMarkers, progressMarker } from "./task
 import { MAX_UNZIPPED, inflate, tooBig } from "./inflate";
 import { UNBALANCED, boundTopics, layoutOf, noteStructure, sidesFromRightNumber, topicStructure, resolveTopicLinks, sheetsFromXml, topicHref } from "./xmindxml";
 import { hex } from "./textstyle";
+import { normalizeUrl } from "./links";
 import { Report } from "./importreport";
 
 // .xmind = zip containing content.json (modern format, XMind 8+/Zen). Written uncompressed ("stored");
@@ -76,7 +77,9 @@ export async function unzip(b: Uint8Array): Promise<Map<string, Uint8Array>> {
     const nlen = v.getUint16(p + 28, true), elen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true);
     const lo = v.getUint32(p + 42, true);
     const name = dec.decode(b.subarray(p + 46, p + 46 + nlen));
+    if (lo + 30 > b.length) throw new Error("corrupt zip file");
     const start = lo + 30 + v.getUint16(lo + 26, true) + v.getUint16(lo + 28, true);
+    if (start + csize > b.length) throw new Error("corrupt zip file");
     const raw = b.subarray(start, start + csize);
     if (method !== 0 && method !== 8) throw new Error(`unsupported zip method ${method}`);
     if (total + v.getUint32(p + 24, true) > MAX_UNZIPPED) tooBig(); // the size the entry claims, before unpacking anything
@@ -238,11 +241,13 @@ const fromX = (t: XTopic, ids: Map<string, string>, rep: Report, acc: Acc, pic: 
   const color = hex(sp["fo:color"]?.slice(0, 7)); // XMind may append an alpha pair
   const fill = hex(sp["svg:fill"]?.slice(0, 7));
   const to = topicHref(t.href);
+  const link = t.href && !to && normalizeUrl(t.href) ? t.href : null; // only links that are safe to open
+  if (t.href && !to && !link) rep.add("links with an unsafe or unknown address dropped");
   const node: Node = {
     id: crypto.randomUUID(),
     text: t.title ?? "",
     children,
-    ...(to ? { topicLink: to } : t.href ? { link: t.href } : {}),
+    ...(to ? { topicLink: to } : link ? { link } : {}),
     ...fromMarkers(markerIds),
     ...(sp["fo:font-weight"] === "bold" || Number(sp["fo:font-weight"]) >= 600 ? { bold: true } : {}),
     ...(sp["fo:font-style"] === "italic" ? { italic: true } : {}),

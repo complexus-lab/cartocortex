@@ -9,7 +9,7 @@ import { toFreemind } from "./freemind";
 import { toMindmanager } from "./mindmanager";
 import { downscale } from "./image";
 import { TEMPLATES } from "./templates";
-import { customColors, customTheme } from "./theme";
+import { THEMES, customColors, customTheme } from "./theme";
 import { Menu } from "./Menu";
 import { Opened, baseName, confirmDiscard, docBytes, download, extOf, keepsPath, loadRecent, parseDocReport, pickImage, pickOpen, pickSavePath, pushRecent, readPath, saveRecent, writePath } from "./files";
 import { Book, bookJson, parseBook, sheetTitle } from "./book";
@@ -30,13 +30,6 @@ type Sheets = { roots: Node[]; hist: Hist[]; cur: number };
 const MAX_UNDO = 200; // each step keeps a version of the tree alive
 const emptyHist = (r: Node): Hist => ({ past: [], future: [], sel: r.id });
 
-const THEMES: Record<string, { name: string; root: string; accent: string; palette: string[] }> = {
-  classic: { name: "Glossolalie", root: "#0d9488", accent: "#0d9488", palette: ["#0d9488", "#1e3a5f", "#156775", "#3d5f8a", "#0a6f66", "#5e7fa3"] },
-  ocean: { name: "Ocean", root: "#0b6e99", accent: "#0b6e99", palette: ["#1098ad", "#3b5bdb", "#1971c2", "#0ca678", "#7048e8", "#15aabf"] },
-  forest: { name: "Forest", root: "#2b8a3e", accent: "#2b8a3e", palette: ["#5c940d", "#2f9e44", "#099268", "#e67700", "#a61e4d", "#4263eb"] },
-  sunset: { name: "Sunset", root: "#d9480f", accent: "#d9480f", palette: ["#f03e3e", "#f76707", "#fab005", "#d6336c", "#ae3ec9", "#e8590c"] },
-  mono: { name: "Mono", root: "#343a40", accent: "#343a40", palette: ["#495057", "#868e96", "#6c757d", "#343a40", "#adb5bd", "#212529"] },
-};
 const ICONS = ["⭐", "❗", "❓", "✅", "❌", "💡", "🔥", "🚩", "⚠️", "❤️"];
 const SHAPES = [["round", "Round"], ["rect", "Box"], ["line", "Line"]] as const;
 
@@ -61,12 +54,7 @@ async function saveFile(name: string, ext: string, content: string | Uint8Array)
     const path = await save({ defaultPath: name, filters: [{ name: ext, extensions: [ext] }] });
     if (path) await writeFile(path, bytes);
   } else {
-    const a = Object.assign(document.createElement("a"), {
-      href: URL.createObjectURL(new Blob([bytes as BlobPart])),
-      download: name,
-    });
-    a.click();
-    URL.revokeObjectURL(a.href);
+    download(name, bytes);
   }
 }
 
@@ -437,7 +425,13 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     setView({ k, x: (el.clientWidth - (x1 - x0) * k) / 2 - x0 * k, y: (el.clientHeight - (y1 - y0) * k) / 2 - y0 * k });
   };
   const fit = () => fitTo([...boxes, ...sums.map(({ g }) => ({ ...g.label }) as Box)]); // summary labels sit outside the topic boxes
-  useEffect(() => { if (active) fit(); }, [doc, s.root.layout, active]); // a hidden tab has no size to fit to
+  const fitted = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${doc}|${s.root.layout}`;
+    if (!active || fitted.current === key) return; // a hidden tab has no size to fit to; coming back to a tab keeps its pan and zoom
+    fitted.current = key;
+    fit();
+  }, [doc, s.root.layout, active]);
 
   const startPresenting = () => {
     setMode("map");

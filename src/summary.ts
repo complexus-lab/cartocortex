@@ -1,8 +1,8 @@
-import { Box, Node, Summary, parentOf, patch, visibleIds, widthOf } from "./model";
+import { Box, H, Node, Summary, parentOf, patch, visibleIds, widthOf } from "./model";
 
 export type SumGeo = { id: string; side: 1 | -1; bx: number; y0: number; y1: number; stem: number; label: { x: number; y: number; w: number; h: number } };
 
-const H = 34, STEM = 24, TICK = 6, GAP = 8;
+const STEM = 24, TICK = 6, GAP = 8;
 
 /** A summary needs two topics (possibly the same one) that share a parent. */
 export function canSummarize(root: Node, a: string, b: string) {
