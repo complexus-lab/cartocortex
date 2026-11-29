@@ -9,7 +9,7 @@ import { toFreemind } from "./freemind";
 import { toMindmanager } from "./mindmanager";
 import { downscale } from "./image";
 import { TEMPLATES } from "./templates";
-import { THEMES, customColors, customTheme } from "./theme";
+import { THEMES, customTheme } from "./theme";
 import { Menu } from "./Menu";
 import { Opened, baseName, confirmDiscard, docBytes, download, extOf, keepsPath, loadRecent, parseDocReport, pickImage, pickOpen, pickSavePath, pushRecent, readPath, saveRecent, writePath } from "./files";
 import { Book, bookJson, parseBook, sheetTitle } from "./book";
@@ -17,21 +17,15 @@ import { clearTab, saveTab, setUnsaved, wasUnsaved } from "./recovery";
 import { branchD, braces, mapSvg, mapToPdf, mapToPng, relD } from "./export";
 import Outline from "./Outline";
 import { normalizeUrl } from "./links";
-import { PRIORITIES, PROGRESS, prioColors } from "./task";
+import { prioColors } from "./task";
 import { textStyle } from "./textstyle";
+import Panel from "./Panel";
+import { S, Sheets, emptyHist, parkSheets, pushPast, recordEdit, redoStep, sheetState, undoStep, withSheetAdded, withSheetDeleted } from "./history";
 import RichEdit from "./RichEdit";
 import { runStyle, validRuns } from "./rich";
 import { addSummary, canSummarize, editSummary, removeSummary, siblingSpan, summaryD, summaryGeo } from "./summary";
 
-type S = { root: Node; past: Node[]; future: Node[]; sel: string; edit: string | null };
-type Hist = { past: Node[]; future: Node[]; sel: string };
-// Sheets. The open sheet lives in `S`; `roots[cur]` here is stale until the sheet is parked (see `park` below).
-type Sheets = { roots: Node[]; hist: Hist[]; cur: number };
-const MAX_UNDO = 200; // each step keeps a version of the tree alive
-const emptyHist = (r: Node): Hist => ({ past: [], future: [], sel: r.id });
 
-const ICONS = ["⭐", "❗", "❓", "✅", "❌", "💡", "🔥", "🚩", "⚠️", "❤️"];
-const SHAPES = [["round", "Round"], ["rect", "Box"], ["line", "Line"]] as const;
 
 export const KEY = "mindmap.autosave";
 const load = (primary: boolean, restored?: string): Book => {
@@ -165,11 +159,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   }, [dirty, autosaveOff]);
 
   /** Apply an edit to the tree, recording undo history. */
-  const commit = (fn: (r: Node) => Node, sel?: string, edit: string | null = null) =>
-    setS((p) => {
-      const root = fn(p.root);
-      return root === p.root ? p : { root, past: [...p.past.slice(-(MAX_UNDO - 1)), p.root], future: [], sel: sel ?? p.sel, edit };
-    });
+  const commit = (fn: (r: Node) => Node, sel?: string, edit: string | null = null) => setS((p) => recordEdit(p, fn(p.root), sel, edit));
   const setNode = (p: Partial<Node>) => commit((r) => patchAll(r, ids, p));
   const setDocProp = (p: Partial<Node>) => commit((r) => patch(r, r.id, p));
   // Links between topics: which sheet holds the target, and the target itself, if it still exists.
@@ -195,18 +185,8 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   const fmt = (cmd: string, topic: Partial<Node>, arg?: string) =>
     (document.activeElement as HTMLElement | null)?.isContentEditable ? document.execCommand(cmd, false, arg) : setNode(topic);
 
-  const undo = () =>
-    setS((p) => {
-      const root = p.past.at(-1);
-      if (!root) return p;
-      return { root, past: p.past.slice(0, -1), future: [p.root, ...p.future], sel: findNode(root, p.sel) ? p.sel : root.id, edit: null };
-    });
-  const redo = () =>
-    setS((p) => {
-      const [root, ...future] = p.future;
-      if (!root) return p;
-      return { root, past: [...p.past.slice(-(MAX_UNDO - 1)), p.root], future, sel: findNode(root, p.sel) ? p.sel : root.id, edit: null };
-    });
+  const undo = () => setS(undoStep);
+  const redo = () => setS(redoStep);
 
   const newChild = () => {
     const n = mk();
@@ -379,15 +359,10 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   }, []);
 
   // Other sheets sit in `sheets` with their own undo history; the open one is `s`, folded back in by `park`.
-  const park = (): Sheets => ({
-    ...sheets,
-    roots: sheets.roots.map((r, i) => (i === sheets.cur ? s.root : r)),
-    hist: sheets.hist.map((h, i) => (i === sheets.cur ? { past: s.past, future: s.future, sel: s.sel } : h)),
-  });
+  const park = (): Sheets => parkSheets(sheets, s);
   const openSheet = (to: number, b: Sheets) => {
-    const root = b.roots[to], h = b.hist[to];
     setSheets({ ...b, cur: to });
-    setS({ root, past: h.past, future: h.future, sel: findNode(root, h.sel) ? h.sel : root.id, edit: null });
+    setS(sheetState(b, to));
     setGroup([]);
     setRelSel(null);
     setSumSel(null);
@@ -399,13 +374,11 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   const switchSheet = (to: number) => to !== sheets.cur && openSheet(to, park());
   const addSheet = () => {
     const b = park(), root = { ...mk("Central topic"), theme: s.root.theme, layout: s.root.layout };
-    openSheet(b.roots.length, { ...b, roots: [...b.roots, root], hist: [...b.hist, emptyHist(root)] });
+    openSheet(b.roots.length, withSheetAdded(b, root));
   };
   const deleteSheet = (i: number) => {
-    const b = park();
-    if (b.roots.length < 2) return;
-    const roots = b.roots.filter((_, k) => k !== i), hist = b.hist.filter((_, k) => k !== i);
-    openSheet(i === sheets.cur ? Math.min(i, roots.length - 1) : sheets.cur - (sheets.cur > i ? 1 : 0), { ...b, roots, hist });
+    const next = withSheetDeleted(park(), i);
+    if (next) openSheet(next.to, next.sheets);
   };
   const exportImage = async (kind: "png" | "pdf") => {
     try {
@@ -553,7 +526,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
       setDragging(null);
       if (!moved) return;
       const under = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>("[data-id]")?.dataset.id;
-      setS((p) => ({ ...p, root: under && under !== b.id ? moveAll(p.root, [b.id], under) : p.root, past: [...p.past.slice(-(MAX_UNDO - 1)), startRoot], future: [] }));
+      setS((p) => ({ ...p, root: under && under !== b.id ? moveAll(p.root, [b.id], under) : p.root, past: pushPast(p.past, startRoot), future: [] }));
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -896,126 +869,23 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
           )}
         </div>
         {panel && (
-          <aside className="panel" key={s.sel}>
-            <h4>{multi ? `${ids.length} topics` : selNode.text || "Topic"}</h4>
-            {s.root.theme === "custom" && (
-              <>
-                <label>Custom theme colours</label>
-                <div className="row">
-                  {customColors(draft ?? s.root.themeColors).map((c, i) => (
-                    <span key={i} className="pick" title={i ? `Branch ${i}` : "Central topic and accent"}>
-                      <input
-                        type="color"
-                        aria-label={i ? `Branch ${i} colour` : "Central topic and accent colour"}
-                        value={c}
-                        onChange={(e) => setDraft(customColors(draft ?? s.root.themeColors).map((x, k) => (k === i ? e.target.value : x)))}
-                      />
-                    </span>
-                  ))}
-                </div>
-              </>
-            )}
-            <label>Fill</label>
-            <div className="row">
-              {[...theme.palette, "#9fd3cf", "#8a9bb0"].map((c) => (
-                <button key={c} className={`sw${selNode.color === c ? " on" : ""}`} style={{ background: c }} onClick={() => setNode({ color: c })} />
-              ))}
-              <button onClick={() => setNode({ color: undefined })}>Auto</button>
-            </div>
-            <label>Shape</label>
-            <div className="row">
-              {SHAPES.map(([id, label]) => (
-                <button key={id} className={(selNode.shape ?? "round") === id ? "on" : ""} onClick={() => setNode({ shape: id })}>{label}</button>
-              ))}
-            </div>
-            {(s.root.layout === "map" || s.root.layout === "map-ccw") && !selNode.float && s.root.children.some((c) => c.id === selNode.id) && (
-              <>
-                <label>Side of the map</label>
-                <div className="row">
-                  <button className={!selNode.side ? "on" : ""} title="Let the map place this topic to keep its two sides balanced" onClick={() => setNode({ side: undefined })}>Auto</button>
-                  <button className={selNode.side === "left" ? "on" : ""} onClick={() => setNode({ side: "left" })}>← Left</button>
-                  <button className={selNode.side === "right" ? "on" : ""} onClick={() => setNode({ side: "right" })}>Right →</button>
-                </div>
-              </>
-            )}
-            {["right", "left", "map", undefined].includes(s.root.layout) && selNode.id !== s.root.id && selNode.children.length > 0 && (
-              <>
-                <label>Branch structure</label>
-                <div className="row">
-                  <button className={!selNode.layout ? "on" : ""} title="Draw this branch like the rest of the map" onClick={() => setNode({ layout: undefined })}>Same</button>
-                  {([["down", "Org chart ↓"], ["up", "Org chart ↑"], ["tree", "Tree →"], ["tree-left", "Tree ←"]] as const).map(([id, label]) => (
-                    <button key={id} className={selNode.layout === id ? "on" : ""} onClick={() => setNode({ layout: id })}>{label}</button>
-                  ))}
-                </div>
-              </>
-            )}
-            <label>Marker</label>
-            <div className="row">
-              {ICONS.map((i) => (
-                <button key={i} className={selNode.icon === i ? "on" : ""} onClick={() => setNode({ icon: i })}>{i}</button>
-              ))}
-              <button onClick={() => setNode({ icon: undefined })}>None</button>
-            </div>
-            <label title="With the cursor in a topic or in the notes these style the selected words; otherwise the whole topic">Text</label>
-            <div className="row" onMouseDown={(e) => e.preventDefault() /* keep the editor's selection */}>
-              <button className={selNode.bold ? "on" : ""} title="Bold (⌘B)" onClick={() => fmt("bold", { bold: selNode.bold ? undefined : true })}><b>B</b></button>
-              <button className={selNode.italic ? "on" : ""} title="Italic (⌘I)" onClick={() => fmt("italic", { italic: selNode.italic ? undefined : true })}><i>I</i></button>
-              <button className={selNode.strike ? "on" : ""} title="Strikethrough" onClick={() => fmt("strikeThrough", { strike: selNode.strike ? undefined : true })}><s>S</s></button>
-            </div>
-            <div className="row" onMouseDown={(e) => e.preventDefault()}>
-              {theme.palette.map((c) => (
-                <button key={c} className={`sw${selNode.textColor === c ? " on" : ""}`} style={{ background: c }} title="Text colour" onClick={() => fmt("foreColor", { textColor: c }, c)} />
-              ))}
-              <button title="Remove the style" onClick={() => fmt("removeFormat", { textColor: undefined })}>Auto</button>
-            </div>
-            <label>Priority</label>
-            <div className="row">
-              {PRIORITIES.map((p) => (
-                <button key={p} className={selNode.priority === p ? "on" : ""} onClick={() => setNode({ priority: p })}>{p}</button>
-              ))}
-              <button onClick={() => setNode({ priority: undefined })}>None</button>
-            </div>
-            <label>Progress</label>
-            <div className="row">
-              {PROGRESS.map((p) => (
-                <button key={p} className={selNode.progress === p ? "on" : ""} onClick={() => setNode({ progress: p })}>{p}%</button>
-              ))}
-              <button onClick={() => setNode({ progress: undefined })}>None</button>
-            </div>
-            {!multi && (
-              <>
-            <label>Link</label>
-            <input key={selNode.link ?? ""} defaultValue={selNode.link ?? ""} placeholder="https://…" onBlur={(e) => e.target.value !== (selNode.link ?? "") && setNode({ link: e.target.value || undefined })} />
-            {selNode.link && <button onClick={() => openLink(selNode.link!)}>Open link ↗</button>}
-            <label>Link to a topic</label>
-            <div className="row">
-              <button className={pickingTopic ? "on" : ""} onClick={() => setPickingTopic(!pickingTopic)}>
-                {pickingTopic ? "Click a topic…" : selNode.topicLink ? "Change…" : "Pick a topic…"}
-              </button>
-              {selNode.topicLink && where(selNode.topicLink) && <button onClick={() => goTo(selNode.topicLink!)}>Go ↪</button>}
-              {selNode.topicLink && <button onClick={() => setNode({ topicLink: undefined })}>Clear</button>}
-            </div>
-            {selNode.topicLink && (
-              <div className="hint">{where(selNode.topicLink) ? `→ ${where(selNode.topicLink)!.node.text || "…"}` : "The linked topic no longer exists."}</div>
-            )}
-            <label>Picture</label>
-            <div className="row">
-              <button onClick={addImage}>{validImage(selNode.image) ? "Replace…" : "Add…"}</button>
-              {selNode.image && <button onClick={() => setNode({ image: undefined })}>Remove</button>}
-            </div>
-            <label>Notes</label>
-            <RichEdit
-              key={`${selNode.note ?? ""}\u0000${selNode.noteRuns ? JSON.stringify(selNode.noteRuns) : ""}`} // an undo changes the model: show it, so a blur cannot write the old text back
-              multiline
-              className="notes"
-              text={selNode.note ?? ""}
-              runs={selNode.noteRuns}
-              placeholder="Notes for this topic"
-              onCommit={(note, noteRuns, changed) => changed && setNode({ note: note || undefined, noteRuns })}
-            />
-              </>
-            )}
-          </aside>
+          <Panel
+            key={s.sel}
+            root={s.root}
+            selNode={selNode}
+            count={ids.length}
+            theme={theme}
+            draft={draft}
+            setDraft={setDraft}
+            setNode={setNode}
+            fmt={fmt}
+            pickingTopic={pickingTopic}
+            setPickingTopic={setPickingTopic}
+            where={where}
+            goTo={goTo}
+            openLink={openLink}
+            addImage={addImage}
+          />
         )}
       </div>
       {preview && (
