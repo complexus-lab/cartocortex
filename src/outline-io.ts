@@ -1,5 +1,6 @@
 import { Node, mk } from "./model";
 import { XNode, parseXml } from "./xmindxml";
+import { normalizeUrl } from "./links";
 
 // Outline formats: Markdown (headings and nested lists) and OPML 2.0, the exchange format of outliners.
 
@@ -20,7 +21,7 @@ function topicFrom(raw: string): Node {
   const link = /\[([^\]]*)\]\(((?:https?|mailto):[^)\s]+)\)/.exec(text);
   if (link) {
     n.link = link[2];
-    text = text.replace(link[0], link[1] || link[2]);
+    text = text.replace(link[0], () => link[1] || link[2]); // a function: "$&" in a label is not a replacement pattern
   }
   n.text = text
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // any other link: keep its label
@@ -49,12 +50,12 @@ export function fromMarkdown(src: string, fallbackTitle = "Imported map"): Node 
     }
     if (fenced || !raw.trim() || /^\s*([-*_])(\s*\1){2,}\s*$/.test(raw)) continue; // code, blank lines, rules
     let level: number, label: string;
-    const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(raw);
+    const h = /^(#{1,6})\s+(.*)$/.exec(raw);
     const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(raw);
     if (h) {
       heading = h[1].length;
       level = heading;
-      label = h[2];
+      label = h[2].trimEnd().replace(/#+$/, "").trimEnd(); // closing hashes, without a backtracking regex
       indents.length = 0;
     } else if (li) {
       const width = [...li[1]].reduce((w, c) => w + (c === "\t" ? 4 : 1), 0);
@@ -80,13 +81,16 @@ export function fromOpml(src: string): Node {
   const doc = parseXml(src);
   const body = doc.children.find((c) => c.name === "body");
   if (!body) throw new Error("not an OPML file (no body)");
-  const conv = (o: XNode): Node => ({
-    ...mk(o.attrs.text ?? o.attrs.title ?? ""),
-    children: o.children.filter((c) => c.name === "outline").map(conv),
-    ...((o.attrs.url ?? o.attrs.htmlUrl ?? o.attrs.xmlUrl) ? { link: o.attrs.url ?? o.attrs.htmlUrl ?? o.attrs.xmlUrl } : {}),
-    ...(o.attrs._note ? { note: o.attrs._note } : {}),
-    ...(o.attrs._status === "checked" ? { progress: 100 } : {}),
-  });
+  const conv = (o: XNode): Node => {
+    const url = o.attrs.url ?? o.attrs.htmlUrl ?? o.attrs.xmlUrl ?? "";
+    return {
+      ...mk(o.attrs.text ?? o.attrs.title ?? ""),
+      children: o.children.filter((c) => c.name === "outline").map(conv),
+      ...(normalizeUrl(url) ? { link: url } : {}), // only links that are safe to open
+      ...(o.attrs._note ? { note: o.attrs._note } : {}),
+      ...(o.attrs._status === "checked" ? { progress: 100 } : {}),
+    };
+  };
   const title = doc.children.find((c) => c.name === "head")?.children.find((c) => c.name === "title")?.text.trim();
   return finish(body.children.filter((c) => c.name === "outline").map(conv), title || "Imported map");
 }

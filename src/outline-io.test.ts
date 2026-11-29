@@ -85,3 +85,22 @@ test("documents open and save by extension: .opml and .md", async () => {
   expect(tree(back.roots[0])).toEqual(["Root", ["a"]]);
   expect((await parseDoc("flat.md", new TextEncoder().encode("- a\n- b"))).roots[0].text).toBe("flat"); // named after the file
 });
+
+test("a long heading line is parsed in linear time", () => {
+  const t = Date.now();
+  fromMarkdown("# a" + " ".repeat(50000) + "x ##");
+  expect(Date.now() - t).toBeLessThan(1000);
+  expect(fromMarkdown("# Title ##\n- kid").text).toBe("Title");
+});
+
+test("a link label keeps $ patterns literally", () => {
+  expect(fromMarkdown("# R\n- [cost $& x](http://a.com)").children[0].text).toBe("cost $& x");
+  expect(fromMarkdown("# R\n- [a $' b](http://a.com) tail").children[0].text).toBe("a $' b tail");
+});
+
+test("imported links must be safe to open", () => {
+  const opml = '<opml version="2.0"><body><outline text="r"><outline text="bad" url="javascript:alert(1)"/><outline text="ok" url="https://a.com/x"/></outline></body></opml>';
+  const [bad, ok] = fromOpml(opml).children;
+  expect(bad.link).toBeUndefined();
+  expect(ok.link).toBe("https://a.com/x");
+});

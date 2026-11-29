@@ -1,6 +1,7 @@
 import { Node } from "./model";
 import { fromMarkers, lostMarkers } from "./task";
 import { Report } from "./importreport";
+import { normalizeUrl } from "./links";
 
 // Reader for the XML-only .xmind format (XMind 8 and earlier: content.xml inside the zip).
 // Deliberately tiny and strict: no DOCTYPE (so no entity tricks), only the five predefined entities plus numeric ones.
@@ -195,11 +196,13 @@ function topicFromXml(t: XNode, ids: Map<string, string>, rep: Report, bounds: s
   const markers = (kid(t, "marker-refs")?.children ?? []).map((m) => m.attrs["marker-id"]).filter(Boolean);
   rep.add("markers with no counterpart dropped", lostMarkers(markers));
   const to = topicHref(t.attrs.href);
+  const link = t.attrs.href && !to && normalizeUrl(t.attrs.href) ? t.attrs.href : null; // only links that are safe to open
+  if (t.attrs.href && !to && !link) rep.add("links with an unsafe or unknown address dropped");
   const node: Node = {
     id: crypto.randomUUID(),
     text: kid(t, "title")?.text ?? "",
     children,
-    ...(to ? { topicLink: to } : t.attrs.href ? { link: t.attrs.href } : {}),
+    ...(to ? { topicLink: to } : link ? { link } : {}),
     ...(note ? { note } : {}),
     ...(t.attrs.branch === "folded" && children.length ? { collapsed: true } : {}),
     ...fromMarkers(markers),

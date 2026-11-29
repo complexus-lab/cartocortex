@@ -43,3 +43,18 @@ test("export includes summaries inside the canvas", () => {
   const vb = svg.match(/viewBox="(-?[\d.]+) (-?[\d.]+) (\d+) (\d+)"/)!;
   expect(geo.label.x + geo.label.w).toBeLessThanOrEqual(Number(vb[1]) + w); // label fits in the viewBox
 });
+
+test("summary label stays clear of neighbouring branches reaching further out", () => {
+  const [a, b, deep] = [mk("a"), mk("b"), mk("a very long grandchild topic name")];
+  let r = mk("root");
+  for (const n of [a, b]) r = addChild(r, r.id, n);
+  r = addChild(r, b.id, deep);
+  r = addSummary(r, a.id, a.id, "S");
+  const boxes = layout(r);
+  const geo = summaryGeo(r, boxes, r.summaries![0])!;
+  for (const x of boxes.filter((x) => x.side === geo.side)) {
+    const overlapsY = x.y < geo.label.y + geo.label.h && x.y + x.h > geo.label.y;
+    const overlapsX = x.x < geo.label.x + geo.label.w && x.x + x.w > geo.label.x;
+    expect(overlapsY && overlapsX).toBe(false);
+  }
+});

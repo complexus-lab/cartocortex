@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 import { hex } from "./textstyle";
+import { escXml } from "./xmindxml";
 
 /**
  * A stretch of text with its own style. Topic and note text stay plain strings everywhere (search, outline,
@@ -19,7 +20,6 @@ export type DomLike = {
 };
 
 const escHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const escXml = (s: string) => escHtml(s).replace(/"/g, "&quot;");
 
 /** The runs, if they still spell out `text` exactly. */
 export const validRuns = (text: string, runs?: Run[]): Run[] | undefined =>

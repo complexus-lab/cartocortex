@@ -9,7 +9,7 @@ import { toFreemind } from "./freemind";
 import { toMindmanager } from "./mindmanager";
 import { downscale } from "./image";
 import { TEMPLATES } from "./templates";
-import { customColors, customTheme } from "./theme";
+import { THEMES, customColors, customTheme } from "./theme";
 import { Menu } from "./Menu";
 import { Opened, baseName, confirmDiscard, docBytes, download, extOf, keepsPath, loadRecent, parseDocReport, pickImage, pickOpen, pickSavePath, pushRecent, readPath, saveRecent, writePath } from "./files";
 import { Book, bookJson, parseBook, sheetTitle } from "./book";
@@ -27,15 +27,9 @@ type S = { root: Node; past: Node[]; future: Node[]; sel: string; edit: string |
 type Hist = { past: Node[]; future: Node[]; sel: string };
 // Sheets. The open sheet lives in `S`; `roots[cur]` here is stale until the sheet is parked (see `park` below).
 type Sheets = { roots: Node[]; hist: Hist[]; cur: number };
+const MAX_UNDO = 200; // each step keeps a version of the tree alive
 const emptyHist = (r: Node): Hist => ({ past: [], future: [], sel: r.id });
 
-const THEMES: Record<string, { name: string; root: string; accent: string; palette: string[] }> = {
-  classic: { name: "Glossolalie", root: "#0d9488", accent: "#0d9488", palette: ["#0d9488", "#1e3a5f", "#156775", "#3d5f8a", "#0a6f66", "#5e7fa3"] },
-  ocean: { name: "Ocean", root: "#0b6e99", accent: "#0b6e99", palette: ["#1098ad", "#3b5bdb", "#1971c2", "#0ca678", "#7048e8", "#15aabf"] },
-  forest: { name: "Forest", root: "#2b8a3e", accent: "#2b8a3e", palette: ["#5c940d", "#2f9e44", "#099268", "#e67700", "#a61e4d", "#4263eb"] },
-  sunset: { name: "Sunset", root: "#d9480f", accent: "#d9480f", palette: ["#f03e3e", "#f76707", "#fab005", "#d6336c", "#ae3ec9", "#e8590c"] },
-  mono: { name: "Mono", root: "#343a40", accent: "#343a40", palette: ["#495057", "#868e96", "#6c757d", "#343a40", "#adb5bd", "#212529"] },
-};
 const ICONS = ["⭐", "❗", "❓", "✅", "❌", "💡", "🔥", "🚩", "⚠️", "❤️"];
 const SHAPES = [["round", "Round"], ["rect", "Box"], ["line", "Line"]] as const;
 
@@ -60,12 +54,7 @@ async function saveFile(name: string, ext: string, content: string | Uint8Array)
     const path = await save({ defaultPath: name, filters: [{ name: ext, extensions: [ext] }] });
     if (path) await writeFile(path, bytes);
   } else {
-    const a = Object.assign(document.createElement("a"), {
-      href: URL.createObjectURL(new Blob([bytes as BlobPart])),
-      download: name,
-    });
-    a.click();
-    URL.revokeObjectURL(a.href);
+    download(name, bytes);
   }
 }
 
@@ -99,6 +88,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   const [docName, setDocName] = useState<string | null>(null); // file name of an imported map (it has no path to save back to)
   const [docPath, setDocPath] = useState<string | null>(null); // where the document lives on disk (desktop app)
   const [dirty, setDirty] = useState(false); // changed since it was last saved or opened
+  const [autosaveOff, setAutosaveOff] = useState(false); // the recovery copy could not be written (storage full): only a saved file is safe
   const [recent, setRecent] = useState<string[]>(loadRecent);
   const savedJson = useRef<string | null>(restored || (primary && wasUnsaved()) ? "" : null); // the document as last saved or opened; "" when an autosave restored unsaved work, which then counts as changed
   const dirtyRef = useRef(false);
@@ -136,7 +126,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     walk(s.root);
     return m;
   }, [s.root]);
-  const hits = useMemo(() => search(s.root, q).filter((id) => byId[id]), [s.root, q, byId]);
+  const hits = useMemo(() => search(s.root, q), [s.root, q]); // topics under a collapsed branch count too: finding one opens the branch
   const colorOf = (b: Box) => byNode[b.id].color ?? (b.branch < 0 ? theme.root : theme.palette[b.branch % theme.palette.length]);
   const selNode = byNode[s.sel];
   // Selected topics in layout order. The primary topic (`s.sel`) is always part of it.
@@ -156,35 +146,43 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
 
   useEffect(() => {
     const json = bookJson(park().roots, sheets.cur);
+    let stored = true;
     try {
       if (primary) localStorage.setItem(KEY, json);
     } catch {
-      /* storage unavailable: autosave is best-effort */
+      stored = false; // storage full or unavailable: drop the older copy so a restore never offers stale work
+      try { localStorage.removeItem(KEY); } catch { /* best-effort */ }
     }
     savedJson.current ??= json; // the first document counts as saved
     const changed = json !== savedJson.current;
-    if (!primary) changed ? saveTab(tabId, json) : clearTab(tabId); // other tabs keep a copy only while they hold unsaved changes
+    if (!primary) changed ? (stored = saveTab(tabId, json)) : clearTab(tabId); // other tabs keep a copy only while they hold unsaved changes
+    setAutosaveOff(!stored);
     setDirty(changed);
   }, [s.root, sheets]);
 
   useEffect(() => {
-    if (primary) setUnsaved(dirty); // lets the next launch know whether the autosave holds unsaved work
-  }, [dirty]);
+    if (primary) setUnsaved(dirty && !autosaveOff); // lets the next launch know whether the autosave holds unsaved work
+  }, [dirty, autosaveOff]);
 
   /** Apply an edit to the tree, recording undo history. */
   const commit = (fn: (r: Node) => Node, sel?: string, edit: string | null = null) =>
     setS((p) => {
       const root = fn(p.root);
-      return root === p.root ? p : { root, past: [...p.past, p.root], future: [], sel: sel ?? p.sel, edit };
+      return root === p.root ? p : { root, past: [...p.past.slice(-(MAX_UNDO - 1)), p.root], future: [], sel: sel ?? p.sel, edit };
     });
   const setNode = (p: Partial<Node>) => commit((r) => patchAll(r, ids, p));
   const setDocProp = (p: Partial<Node>) => commit((r) => patch(r, r.id, p));
   // Links between topics: which sheet holds the target, and the target itself, if it still exists.
-  const where = (id: string) => {
-    const roots = park().roots;
-    const sheet = roots.findIndex((r) => findNode(r, id));
-    return sheet < 0 ? null : { sheet, node: findNode(roots[sheet], id)! };
-  };
+  const topicIndex = useMemo(() => {
+    const m = new Map<string, { sheet: number; node: Node }>();
+    const walk = (n: Node, sheet: number) => {
+      if (!m.has(n.id)) m.set(n.id, { sheet, node: n });
+      n.children.forEach((c) => walk(c, sheet));
+    };
+    sheets.roots.forEach((r, i) => walk(i === sheets.cur ? s.root : r, i)); // the open sheet is the live one
+    return m;
+  }, [sheets.roots, sheets.cur, s.root]);
+  const where = (id: string) => topicIndex.get(id) ?? null;
   const goTo = (id: string) => {
     const at = where(id);
     if (!at) return;
@@ -207,7 +205,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     setS((p) => {
       const [root, ...future] = p.future;
       if (!root) return p;
-      return { root, past: [...p.past, p.root], future, sel: findNode(root, p.sel) ? p.sel : root.id, edit: null };
+      return { root, past: [...p.past.slice(-(MAX_UNDO - 1)), p.root], future, sel: findNode(root, p.sel) ? p.sel : root.id, edit: null };
     });
 
   const newChild = () => {
@@ -427,7 +425,13 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     setView({ k, x: (el.clientWidth - (x1 - x0) * k) / 2 - x0 * k, y: (el.clientHeight - (y1 - y0) * k) / 2 - y0 * k });
   };
   const fit = () => fitTo([...boxes, ...sums.map(({ g }) => ({ ...g.label }) as Box)]); // summary labels sit outside the topic boxes
-  useEffect(() => { if (active) fit(); }, [doc, s.root.layout, active]); // a hidden tab has no size to fit to
+  const fitted = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${doc}|${s.root.layout}`;
+    if (!active || fitted.current === key) return; // a hidden tab has no size to fit to; coming back to a tab keeps its pan and zoom
+    fitted.current = key;
+    fit();
+  }, [doc, s.root.layout, active]);
 
   const startPresenting = () => {
     setMode("map");
@@ -452,7 +456,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     if (!hits.length) return;
     const i = (hit + 1) % hits.length;
     setHit(i);
-    setS((p) => ({ ...p, sel: hits[i] }));
+    setS((p) => ({ ...p, root: reveal(p.root, hits[i]), sel: hits[i] }));
   };
 
   // Keyboard-first editing (XMind-style).
@@ -549,7 +553,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
       setDragging(null);
       if (!moved) return;
       const under = document.elementFromPoint(m.clientX, m.clientY)?.closest<HTMLElement>("[data-id]")?.dataset.id;
-      setS((p) => ({ ...p, root: under && under !== b.id ? moveAll(p.root, [b.id], under) : p.root, past: [...p.past, startRoot], future: [] }));
+      setS((p) => ({ ...p, root: under && under !== b.id ? moveAll(p.root, [b.id], under) : p.root, past: [...p.past.slice(-(MAX_UNDO - 1)), startRoot], future: [] }));
     };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
@@ -669,6 +673,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
           }}
         />
         <button className={dirty ? "on" : ""} onClick={() => saveDoc()} title={dirty ? "Save: unsaved changes (⌘S)" : "Save (⌘S)"}>Save</button>
+        {autosaveOff && <span className="warn" title="The browser storage is full, so no recovery copy is kept. Save to a file.">Autosave is off: save to a file</span>}
       </div>
       <div className="tabs">
         {sheets.roots.map((r0, i) => {
@@ -980,7 +985,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
             {!multi && (
               <>
             <label>Link</label>
-            <input defaultValue={selNode.link ?? ""} placeholder="https://…" onBlur={(e) => e.target.value !== (selNode.link ?? "") && setNode({ link: e.target.value || undefined })} />
+            <input key={selNode.link ?? ""} defaultValue={selNode.link ?? ""} placeholder="https://…" onBlur={(e) => e.target.value !== (selNode.link ?? "") && setNode({ link: e.target.value || undefined })} />
             {selNode.link && <button onClick={() => openLink(selNode.link!)}>Open link ↗</button>}
             <label>Link to a topic</label>
             <div className="row">
@@ -1000,6 +1005,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
             </div>
             <label>Notes</label>
             <RichEdit
+              key={`${selNode.note ?? ""}\u0000${selNode.noteRuns ? JSON.stringify(selNode.noteRuns) : ""}`} // an undo changes the model: show it, so a blur cannot write the old text back
               multiline
               className="notes"
               text={selNode.note ?? ""}

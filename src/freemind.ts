@@ -1,4 +1,7 @@
 import { Node, mapSides } from "./model";
+import { MAX_UNZIPPED, inflate } from "./inflate";
+import { hex } from "./textstyle";
+import { normalizeUrl } from "./links";
 import { decode, parseXml, resolveTopicLinks, XNode, escXml } from "./xmindxml";
 
 // Reader and writer for the FreeMind / Freeplane .mm format: plain XML, or the gzip FreeMind also writes
@@ -71,6 +74,13 @@ const htmlOf = (raw: string): string => {
     const gt = raw.indexOf(">", lt);
     if (gt < 0) break;
     const name = (/^([a-z0-9]+)/i.exec(raw.slice(lt + 1, gt))?.[1] ?? "").toLowerCase();
+    if ((name === "style" || name === "script") && raw[gt - 1] !== "/") { // a head's CSS is not part of the note
+      const end = raw.toLowerCase().indexOf(`</${name}`, gt);
+      const close = end < 0 ? -1 : raw.indexOf(">", end);
+      if (close < 0) break;
+      i = close + 1;
+      continue;
+    }
     if (name === "br" || name === "p" || name === "li") out += "\n";
     i = gt + 1;
   }
@@ -98,7 +108,7 @@ function nodeFromXml(x: XNode, ids: Map<string, string>, raw: Map<XNode, string>
   const noteHook = x.children.find((c) => c.name === "hook" && attr(c, "NAME") === "map/Note"); // FreeMind 0.9
   const icons = x.children.filter((c) => c.name === "icon").map((c) => attr(c, "BUILTIN") ?? "");
   const prio = icons.map((b) => /^full-(\d+)$/.exec(b)?.[1]).find(Boolean);
-  const prog = icons.map((b) => PROGRESS[b]).find((p) => p !== undefined);
+  const prog = icons.map((b) => (Object.hasOwn(PROGRESS, b) ? PROGRESS[b] : undefined)).find((p) => p !== undefined);
   const text = nodeRich ? htmlText(nodeRich, raw) : attr(x, "TEXT") ?? "";
   const note = noteRich ? htmlText(noteRich, raw) : noteHook ? (kid(noteHook, "text")?.text ?? "").trim() : "";
   const fill = hexColor(attr(x, "BACKGROUND_COLOR"));
@@ -112,7 +122,7 @@ function nodeFromXml(x: XNode, ids: Map<string, string>, raw: Map<XNode, string>
     text,
     children,
     ...(note ? { note } : {}),
-    ...(link ? { link } : {}),
+    ...(link && normalizeUrl(link) ? { link } : {}),
     ...(to ? { topicLink: to } : {}),
     ...(fill ? { color: fill } : {}),
     ...(ink ? { textColor: ink } : {}),
@@ -149,13 +159,10 @@ export function fromFreemind(src: string): Node[] {
 /** A .mm file: plain XML, or gzip (magic bytes 1f 8b). */
 export async function fromFreemindBytes(bytes: Uint8Array): Promise<Node[]> {
   if (bytes[0] !== 0x1f || bytes[1] !== 0x8b) return fromFreemind(new TextDecoder().decode(bytes));
-  const text = await new Response(new Blob([bytes as BlobPart]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
-  return fromFreemind(text);
+  return fromFreemind(new TextDecoder().decode(await inflate(bytes, MAX_UNZIPPED, "gzip"))); // capped: a small gzip can claim gigabytes
 }
 
 const esc = escXml;
-
-const hex = (c: string | undefined) => (c && /^#[0-9a-f]{6}$/i.test(c) ? c : undefined);
 
 /** FreeMind keeps line breaks in a richcontent block, one `<p>` per line. */
 const richBlock = (type: string, lines: string[]): string =>

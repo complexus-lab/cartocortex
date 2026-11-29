@@ -1,7 +1,9 @@
-import { Node, Rel, Summary, mapSides, parentOf } from "./model";
+import { Node, Rel, Summary, mapSides, parentOf, validImage } from "./model";
 import { MARKER_OF_ICON, fromMarkers, lostMarkers, progressMarker } from "./task";
+import { MAX_UNZIPPED, inflate, tooBig } from "./inflate";
 import { UNBALANCED, boundTopics, layoutOf, noteStructure, sidesFromRightNumber, topicStructure, resolveTopicLinks, sheetsFromXml, topicHref } from "./xmindxml";
 import { hex } from "./textstyle";
+import { normalizeUrl } from "./links";
 import { Report } from "./importreport";
 
 // .xmind = zip containing content.json (modern format, XMind 8+/Zen). Written uncompressed ("stored");
@@ -58,29 +60,7 @@ export function zip(files: Record<string, string | Uint8Array>): Uint8Array {
   return out;
 }
 
-/** The most a zip may unpack to, in total: a few KB of deflate can claim gigabytes, and a map file is untrusted input. */
-export const MAX_UNZIPPED = 64 * 1024 * 1024;
-
-/** Inflate `b`, giving up as soon as the output would pass `room` bytes. */
-async function inflate(b: Uint8Array, room: number): Promise<Uint8Array> {
-  const reader = new Blob([b as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
-  const parts: Uint8Array[] = [];
-  let n = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if ((n += value.length) > room) (await reader.cancel(), tooBig());
-    parts.push(value);
-  }
-  const out = new Uint8Array(n);
-  let at = 0;
-  for (const p of parts) (out.set(p, at), (at += p.length));
-  return out;
-}
-
-const tooBig = (): never => {
-  throw new Error(`this file unpacks to more than ${MAX_UNZIPPED / 1024 / 1024} MB, which Cartocortex refuses to open`);
-};
+export { MAX_UNZIPPED };
 
 export async function unzip(b: Uint8Array): Promise<Map<string, Uint8Array>> {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -97,7 +77,9 @@ export async function unzip(b: Uint8Array): Promise<Map<string, Uint8Array>> {
     const nlen = v.getUint16(p + 28, true), elen = v.getUint16(p + 30, true), clen = v.getUint16(p + 32, true);
     const lo = v.getUint32(p + 42, true);
     const name = dec.decode(b.subarray(p + 46, p + 46 + nlen));
+    if (lo + 30 > b.length) throw new Error("corrupt zip file");
     const start = lo + 30 + v.getUint16(lo + 26, true) + v.getUint16(lo + 28, true);
+    if (start + csize > b.length) throw new Error("corrupt zip file");
     const raw = b.subarray(start, start + csize);
     if (method !== 0 && method !== 8) throw new Error(`unsupported zip method ${method}`);
     if (total + v.getUint32(p + 24, true) > MAX_UNZIPPED) tooBig(); // the size the entry claims, before unpacking anything
@@ -145,8 +127,8 @@ type Out = { known: Set<string>; sums: Map<string, Summary[]>; bounds: Map<strin
 /** A topic's picture as a zip resource (its data URL decoded), or undefined if it is not one we can write. */
 function pictureOf(n: Node, out: Out): XTopic["image"] {
   const m = /^data:([^;,]+);base64,(.*)$/s.exec(n.image?.src ?? ""), ext = m && Object.keys(MIME).find((k) => MIME[k] === m[1]);
-  if (!n.image || !m || !ext) return undefined;
-  const path = `resources/${n.id}.${ext}`;
+  if (!validImage(n.image) || !m || !ext) return undefined; // a bad data URL must not make Save throw
+  const path = `resources/img${Object.keys(out.files).length}.${ext}`; // not the topic id: an id from a file could hold "../" or repeat
   out.files[path] = Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0));
   return { src: `xap:${path}`, width: n.image.w, height: n.image.h };
 }
@@ -190,6 +172,7 @@ const HANDLED_STYLE = new Set(["fo:font-weight", "fo:font-style", "fo:text-decor
 
 const MIME: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml" };
 const DATA_URL_BUDGET = 700_000; // the same ceiling a picture added in the editor is held to
+const IMPORT_IMAGE_BUDGET = 20_000_000; // all pictures of one import together: topics may share one file, but each copy is saved in the map
 
 const base64 = (b: Uint8Array) => {
   let s = "";
@@ -208,15 +191,20 @@ const svgSize = (text: string) => {
 /** Looks a topic's picture up in the zip's resources and embeds it; undefined (and counted in the report) when it cannot be. */
 type Pictures = (t: XTopic) => Node["image"] | undefined;
 
-const picturesOf = (files: Map<string, Uint8Array>, rep: Report): Pictures => (t) => {
+const picturesOf = (files: Map<string, Uint8Array>, rep: Report): Pictures => {
+  const encoded = new Map<string, string>(); // one base64 string per resource, shared by every topic that shows it
+  let spent = 0;
+  return (t) => {
   if (!t.image) return undefined;
   const path = (t.image.src ?? "").replace(/^xap:/, ""), bytes = files.get(path), ext = /\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? "";
-  const mime = MIME[ext];
+  const mime = Object.hasOwn(MIME, ext) ? MIME[ext] : undefined;
   if (!bytes || !mime) return void rep.add("images dropped");
-  const src = `data:${mime};base64,${base64(bytes)}`;
-  if (src.length > DATA_URL_BUDGET) return void rep.add("images too large to embed dropped");
+  const src = encoded.get(path) ?? `data:${mime};base64,${base64(bytes)}`;
+  encoded.set(path, src);
+  if (src.length > DATA_URL_BUDGET || (spent += src.length) > IMPORT_IMAGE_BUDGET) return void rep.add("images too large to embed dropped");
   const size = ext === "svg" ? svgSize(dec.decode(bytes)) : { w: t.image.width, h: t.image.height };
   return { src, w: Math.max(1, Math.round(size.w || 100)), h: Math.max(1, Math.round(size.h || 100)) };
+  };
 };
 
 /** Summaries and boundaries found while reading topics; both live on the root of a sheet. */
@@ -253,11 +241,13 @@ const fromX = (t: XTopic, ids: Map<string, string>, rep: Report, acc: Acc, pic: 
   const color = hex(sp["fo:color"]?.slice(0, 7)); // XMind may append an alpha pair
   const fill = hex(sp["svg:fill"]?.slice(0, 7));
   const to = topicHref(t.href);
+  const link = t.href && !to && normalizeUrl(t.href) ? t.href : null; // only links that are safe to open
+  if (t.href && !to && !link) rep.add("links with an unsafe or unknown address dropped");
   const node: Node = {
     id: crypto.randomUUID(),
     text: t.title ?? "",
     children,
-    ...(to ? { topicLink: to } : t.href ? { link: t.href } : {}),
+    ...(to ? { topicLink: to } : link ? { link } : {}),
     ...fromMarkers(markerIds),
     ...(sp["fo:font-weight"] === "bold" || Number(sp["fo:font-weight"]) >= 600 ? { bold: true } : {}),
     ...(sp["fo:font-style"] === "italic" ? { italic: true } : {}),

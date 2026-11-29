@@ -73,7 +73,7 @@ type Fs = { writeFile(p: string, b: Uint8Array): Promise<void>; rename(a: string
 
 /** Writes next to the target and renames over it, so a crash mid-write cannot leave a truncated file. If the sibling cannot be written or renamed (permissions), falls back to writing the target directly. */
 export async function writeSafely(path: string, bytes: Uint8Array, fs: Fs) {
-  const tmp = `${path}.tmp`;
+  const tmp = `${path}.cartocortex.tmp`; // a name of our own: never clobbers (then deletes) a user file called "<name>.tmp"
   try {
     await fs.writeFile(tmp, bytes);
     await fs.rename(tmp, path);

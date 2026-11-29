@@ -80,8 +80,18 @@ export function mirrorPath(d: string, f?: Flip) {
 
 export const mk = (text = ""): Node => ({ id: crypto.randomUUID(), text, children: [] });
 
-const map = (n: Node, id: string, f: (n: Node) => Node): Node =>
-  n.id === id ? f(n) : { ...n, children: n.children.map((c) => map(c, id, f)) };
+/** Rebuild the tree with `f` applied to the topics in `ids`. Untouched subtrees are the same objects as before, so an edit costs one path, not the whole tree, and a no-op returns `n`. */
+const mapIds = (n: Node, ids: ReadonlySet<string>, f: (n: Node) => Node): Node => {
+  const self = ids.has(n.id) ? f(n) : n;
+  let changed = self !== n;
+  const children = self.children.map((c) => {
+    const m = mapIds(c, ids, f);
+    if (m !== c) changed = true;
+    return m;
+  });
+  return changed ? { ...self, children } : n;
+};
+const map = (n: Node, id: string, f: (n: Node) => Node): Node => mapIds(n, new Set([id]), f);
 
 export const parentOf = (root: Node, id: string): Node | undefined =>
   root.children.some((c) => c.id === id)
@@ -92,7 +102,8 @@ export const findNode = (n: Node, id: string): Node | undefined =>
   n.id === id ? n : n.children.map((c) => findNode(c, id)).find(Boolean);
 
 /** Shallow-merge `p` into one node (text, colour, note, theme, …). */
-export const patch = (root: Node, id: string, p: Partial<Node>) => map(root, id, (n) => ({ ...n, ...p }));
+export const patch = (root: Node, id: string, p: Partial<Node>) =>
+  map(root, id, (n) => ((Object.keys(p) as (keyof Node)[]).every((k) => n[k] === p[k]) ? n : { ...n, ...p })); // already so: same tree, no undo step
 
 export const rename = (root: Node, id: string, text: string) => (findNode(root, id)?.text === text ? root : patch(root, id, { text, runs: undefined })); // new text: any per-word style is gone
 
@@ -111,13 +122,25 @@ export function addSibling(root: Node, id: string, child: Node): Node {
   });
 }
 
-export const remove = (root: Node, id: string): Node =>
-  root.id === id ? root : { ...root, children: root.children.filter((c) => c.id !== id).map((c) => remove(c, id)) };
+export const remove = (root: Node, id: string): Node => removeIds(root, new Set([id]));
+
+/** Drop every topic in `ids` below `n` (the node itself is never dropped); subtrees without a removal are shared with the old tree. */
+const removeIds = (n: Node, ids: ReadonlySet<string>): Node => {
+  let changed = false;
+  const children: Node[] = [];
+  for (const c of n.children) {
+    if (ids.has(c.id)) { changed = true; continue; }
+    const r = removeIds(c, ids);
+    if (r !== c) changed = true;
+    children.push(r);
+  }
+  return changed ? { ...n, children } : n;
+};
 
 /** Reparent `id` under `target` (appended last). No-op if target is inside id's subtree. */
 export function moveTo(root: Node, id: string, target: string): Node {
   const moving = findNode(root, id);
-  if (!moving || id === root.id || findNode(moving, target)) return root;
+  if (!moving || id === root.id || findNode(moving, target) || !findNode(root, target)) return root; // unknown target: keep the topic where it is
   const { float, side, ...attached } = moving; // a topic dropped onto another one stops floating, and forgets its side of the map
   void float, side;
   return addChild(remove(root, id), target, attached);
@@ -133,7 +156,8 @@ export const clone = (n: Node): Node => {
 /** `n` plus every descendant that is currently visible (not hidden under a collapsed node). */
 export const visibleIds = (n: Node): string[] => [n.id, ...(n.collapsed ? [] : n.children.flatMap(visibleIds))];
 
-const H = 34, GAP_X = 56, GAP_Y = 12;
+export const H = 34;
+const GAP_X = 56, GAP_Y = 12;
 export const widthOf = (n: Node) =>
   Math.max(56, [...n.text].length * (n.bold ? 9.2 : 8.5) + 28 + (n.icon ? 22 : 0) + (validImage(n.image) ? thumbW(n.image) + 6 : 0) + (n.priority ? 24 : 0) + (n.progress != null ? 24 : 0) + (n.note ? 20 : 0) + (n.link ? 20 : 0));
 
@@ -477,7 +501,8 @@ export const toMarkdown = (n: Node, depth = 0): string =>
 
 /** Arrow-key navigation over the visible layout. */
 export function neighbour(root: Node, boxes: Box[], id: string, dir: "left" | "right" | "up" | "down"): string {
-  const me = boxes.find((b) => b.id === id)!;
+  const me = boxes.find((b) => b.id === id);
+  if (!me) return id; // the selection is hidden under a collapsed branch: nowhere to go from it
   // A topic whose branch has a structure of its own opens it with the arrow that points into that structure.
   const kid = boxes.find((b) => b.parent === id);
   if (kid && kid.flow !== me.flow && !findNode(root, id)!.collapsed) {
@@ -591,9 +616,10 @@ export function outdent(root: Node, id: string): Node {
   return p && p.id !== root.id ? addSibling(remove(root, id), p.id, findNode(root, id)!) : root;
 }
 
-export const patchAll = (root: Node, ids: string[], p: Partial<Node>) => ids.reduce((r, id) => patch(r, id, p), root);
+export const patchAll = (root: Node, ids: string[], p: Partial<Node>) =>
+  mapIds(root, new Set(ids), (n) => ((Object.keys(p) as (keyof Node)[]).every((k) => n[k] === p[k]) ? n : { ...n, ...p }));
 
-export const removeAll = (root: Node, ids: string[]) => ids.reduce((r, id) => remove(r, id), root);
+export const removeAll = (root: Node, ids: string[]) => removeIds(root, new Set(ids));
 
 /** Move several topics under `target`, in the order given. Topics inside another moved topic travel with it. */
 export function moveAll(root: Node, ids: string[], target: string): Node {
