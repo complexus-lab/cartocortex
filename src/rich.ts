@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { hex } from "./textstyle";
-import { escXml } from "./xmindxml";
+import { escXml } from "./xmlesc";
 
 /**
  * A stretch of text with its own style. Topic and note text stay plain strings everywhere (search, outline,
