@@ -1,4 +1,8 @@
-import type { Run } from "./rich";
+/**
+ * A stretch of text with its own style. Topic and note text stay plain strings everywhere (search, outline,
+ * layout, Markdown); `runs` only adds styling over them, and is ignored once it no longer spells the text.
+ */
+export type Run = { t: string; b?: true; i?: true; s?: true; c?: string };
 export type Rel = { id: string; from: string; to: string };
 export type Summary = { id: string; from: string; to: string; text: string };
 export type Shape = "round" | "rect" | "line";

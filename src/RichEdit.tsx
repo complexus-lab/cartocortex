@@ -1,5 +1,6 @@
 import { CSSProperties, useEffect, useLayoutEffect, useRef } from "react";
-import { DomLike, Run, fromDom, isStyled, plainOf, toHtml, validRuns } from "./rich";
+import type { Run } from "./model";
+import { DomLike, fromDom, isStyled, plainOf, toHtml, validRuns } from "./rich";
 
 type Props = {
   text: string;
