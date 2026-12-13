@@ -1,12 +1,8 @@
 import type { CSSProperties } from "react";
 import { hex } from "./textstyle";
-import { escXml } from "./xmindxml";
+import { escXml } from "./xmlesc";
+import type { Run } from "./model";
 
-/**
- * A stretch of text with its own style. Topic and note text stay plain strings everywhere (search, outline,
- * layout, Markdown); `runs` only adds styling over them, and is ignored once it no longer spells the text.
- */
-export type Run = { t: string; b?: true; i?: true; s?: true; c?: string };
 type Fmt = Omit<Run, "t">;
 
 /** The structural part of a DOM node that `fromDom` reads (real DOM nodes satisfy it). */

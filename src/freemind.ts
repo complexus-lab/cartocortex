@@ -2,7 +2,8 @@ import { Node, mapSides } from "./model";
 import { MAX_UNZIPPED, inflate } from "./inflate";
 import { hex } from "./textstyle";
 import { normalizeUrl } from "./links";
-import { decode, parseXml, resolveTopicLinks, XNode, escXml } from "./xmindxml";
+import { decode, parseXml, resolveTopicLinks, XNode } from "./xmindxml";
+import { escXml } from "./xmlesc";
 
 // Reader and writer for the FreeMind / Freeplane .mm format: plain XML, or the gzip FreeMind also writes
 // (magic bytes 1f 8b). Reading reuses the strict parser from the old .xmind reader (no DOCTYPE, predefined

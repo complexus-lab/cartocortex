@@ -1,5 +1,6 @@
 import { mapSides, Node } from "./model";
-import { escXml as esc, escXmlAttr as escAttr, parseXml, xmlText, XNode } from "./xmindxml";
+import { parseXml, xmlText, XNode } from "./xmindxml";
+import { escXml as esc, escXmlAttr as escAttr } from "./xmlesc";
 import { unzip, zip } from "./xmind";
 import { Report } from "./importreport";
 import { normalizeUrl } from "./links";

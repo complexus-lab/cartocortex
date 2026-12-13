@@ -1,6 +1,6 @@
 import { Box, Node, findNode, mirrorPath, thumbW, unflip, validImage, visibleIds } from "./model";
 import { summaryD, summaryGeo } from "./summary";
-import { escXml } from "./xmindxml";
+import { escXml } from "./xmlesc";
 import { progressText } from "./task";
 import { runsSvg, validRuns } from "./rich";
 import { hex } from "./textstyle";

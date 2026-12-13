@@ -1,4 +1,8 @@
-import type { Run } from "./rich";
+/**
+ * A stretch of text with its own style. Topic and note text stay plain strings everywhere (search, outline,
+ * layout, Markdown); `runs` only adds styling over them, and is ignored once it no longer spells the text.
+ */
+export type Run = { t: string; b?: true; i?: true; s?: true; c?: string };
 export type Rel = { id: string; from: string; to: string };
 export type Summary = { id: string; from: string; to: string; text: string };
 export type Shape = "round" | "rect" | "line";
@@ -499,78 +503,114 @@ export function layout(root: Node): Box[] {
 export const toMarkdown = (n: Node, depth = 0): string =>
   `${"  ".repeat(depth)}- ${n.text || "(empty)"}\n${n.children.map((c) => toMarkdown(c, depth + 1)).join("")}`;
 
+type Dir = "left" | "right" | "up" | "down";
+
+/** What every per-structure navigation rule needs: the selected box, the arrow, and its first visible child. */
+type Nav = { root: Node; boxes: Box[]; id: string; me: Box; dir: Dir; firstKid: () => string };
+
 /** Arrow-key navigation over the visible layout. */
-export function neighbour(root: Node, boxes: Box[], id: string, dir: "left" | "right" | "up" | "down"): string {
+export function neighbour(root: Node, boxes: Box[], id: string, dir: Dir): string {
   const me = boxes.find((b) => b.id === id);
   if (!me) return id; // the selection is hidden under a collapsed branch: nowhere to go from it
-  // A topic whose branch has a structure of its own opens it with the arrow that points into that structure.
-  const kid = boxes.find((b) => b.parent === id);
-  if (kid && kid.flow !== me.flow && !findNode(root, id)!.collapsed) {
-    const into = kid.flow === "down" ? (kid.flip?.v ? "up" : "down") : kid.flip?.h ? "left" : "right";
-    if (dir === into) return kid.id;
-  }
-  // Down, tree and fishbone arrows follow the structure itself (parent, first child), so a mirrored one swaps them.
-  if (me.flip && (me.flow === "down" || me.flow === "tree" || me.flow === "fish")) {
-    const swap = { left: "right", right: "left", up: "down", down: "up" } as const;
-    if ((me.flip.h && (dir === "left" || dir === "right")) || (me.flip.v && (dir === "up" || dir === "down"))) dir = swap[dir];
-  }
+  const into = intoStructure(root, boxes, id, me, dir);
+  if (into) return into;
+  dir = mirrored(me, dir);
   const firstKid = () => (findNode(root, id)!.collapsed ? undefined : findNode(root, id)!.children.find((c) => !c.float))?.id ?? id;
-  if (me.flow === "vline" && me.depth <= 1 && (dir === "up" || dir === "down")) {
-    const stops = boxes.filter((b) => b.flow === "vline" && b.depth <= 1).sort((a, b) => a.y - b.y); // the head, then the topics down the line
-    return (stops[stops.findIndex((b) => b.id === id) + (dir === "down" ? 1 : -1)] ?? me).id;
-  }
-  if (me.flow === "rmatrix") {
-    const rows = boxes.filter((b) => b.flow === "rmatrix" && b.depth === 1).sort((a, b) => a.y - b.y);
-    if (me.depth === 0) return dir === "down" || dir === "right" ? (rows[0]?.id ?? id) : id;
-    if (me.depth === 1) {
-      if (dir === "left") return me.parent ?? id;
-      if (dir === "right") return firstKid();
-      const next = dir === "down" ? rows[rows.findIndex((b) => b.id === id) + 1] : rows[rows.findIndex((b) => b.id === id) - 1] ?? boxes[0];
-      return (next ?? me).id;
-    }
-    if (me.depth === 2) {
-      const cells = findNode(root, me.parent!)!.children, i = cells.findIndex((c) => c.id === id);
-      if (dir === "left") return (cells[i - 1] ?? findNode(root, me.parent!)!).id;
-      if (dir === "right") return (cells[i + 1] ?? cells[i]).id;
-      return dir === "down" ? firstKid() : id;
-    }
-    const order = boxes.filter((b) => b.flow === "rmatrix"); // document order: a cell's stack follows the cell
-    if (dir === "left" || dir === "up") return me.parent ?? id;
-    const next = order[order.findIndex((b) => b.id === id) + 1];
-    return dir === "down" && next && next.depth >= 3 ? next.id : id;
-  }
-  if (me.flow === "down") {
-    if (dir === "up") return me.parent ?? id;
-    if (dir === "down") return firstKid();
-    const row = boxes.filter((b) => b.flow === "down" && b.depth === me.depth).sort((a, b) => a.x - b.x);
-    return (row[row.findIndex((b) => b.id === id) + (dir === "right" ? 1 : -1)] ?? me).id;
-  }
-  if (me.flow === "line" || me.flow === "matrix") {
-    const stops = boxes.filter((b) => b.flow === me.flow && b.depth <= 1); // the head, then the topics on the line
-    if (me.depth <= 1) {
-      if (dir === "left" || dir === "right") return (stops[stops.findIndex((b) => b.id === id) + (dir === "right" ? 1 : -1)] ?? me).id;
-      const k = root.children.filter((c) => !c.float).findIndex((c) => c.id === id);
-      return me.depth === 1 && (dir === "down") === (me.flow === "matrix" || k % 2 === 0) ? firstKid() : id; // into the stack, on the side it hangs
-    }
+  const n: Nav = { root, boxes, id, me, dir, firstKid };
+  if (me.flow === "vline" && me.depth <= 1 && (dir === "up" || dir === "down")) return navVlineSpine(n);
+  if (me.flow === "rmatrix") return navRowMatrix(n);
+  if (me.flow === "down") return navDown(n);
+  if (me.flow === "line" || me.flow === "matrix") return navLine(n);
+  if (me.flow === "fish") return navFish(n);
+  if (me.flow === "tree") return navTree(n);
+  return navMap(n);
+}
+
+/** A topic whose branch has a structure of its own opens it with the arrow that points into that structure. */
+function intoStructure(root: Node, boxes: Box[], id: string, me: Box, dir: Dir): string | undefined {
+  const kid = boxes.find((b) => b.parent === id);
+  if (!kid || kid.flow === me.flow || findNode(root, id)!.collapsed) return undefined;
+  const into = kid.flow === "down" ? (kid.flip?.v ? "up" : "down") : kid.flip?.h ? "left" : "right";
+  return dir === into ? kid.id : undefined;
+}
+
+/** Down, tree and fishbone arrows follow the structure itself (parent, first child), so a mirrored one swaps them. */
+function mirrored(me: Box, dir: Dir): Dir {
+  if (!me.flip || !(me.flow === "down" || me.flow === "tree" || me.flow === "fish")) return dir;
+  const swap = { left: "right", right: "left", up: "down", down: "up" } as const;
+  return (me.flip.h && (dir === "left" || dir === "right")) || (me.flip.v && (dir === "up" || dir === "down")) ? swap[dir] : dir;
+}
+
+/** Vertical timeline: up and down walk the head, then the topics down the line. */
+function navVlineSpine({ boxes, id, me, dir }: Nav): string {
+  const stops = boxes.filter((b) => b.flow === "vline" && b.depth <= 1).sort((a, b) => a.y - b.y);
+  return (stops[stops.findIndex((b) => b.id === id) + (dir === "down" ? 1 : -1)] ?? me).id;
+}
+
+/** Row matrix: the head, its rows, the cells across each row, and each cell's stack below it. */
+function navRowMatrix({ root, boxes, id, me, dir, firstKid }: Nav): string {
+  const rows = boxes.filter((b) => b.flow === "rmatrix" && b.depth === 1).sort((a, b) => a.y - b.y);
+  if (me.depth === 0) return dir === "down" || dir === "right" ? (rows[0]?.id ?? id) : id;
+  if (me.depth === 1) {
     if (dir === "left") return me.parent ?? id;
     if (dir === "right") return firstKid();
-    const order = boxes.filter((b) => b.flow === me.flow); // document order
-    const outward = dir === (me.y > 0 ? "down" : "up");
-    const next = order[order.findIndex((b) => b.id === id) + (outward ? 1 : -1)];
-    return (next && next.depth >= (outward ? 2 : 1) ? next : me).id;
+    const next = dir === "down" ? rows[rows.findIndex((b) => b.id === id) + 1] : rows[rows.findIndex((b) => b.id === id) - 1] ?? boxes[0];
+    return (next ?? me).id;
   }
-  if (me.flow === "fish") {
-    if (dir === "right") return me.parent ?? id; // towards the head
-    if (dir === "left") return firstKid();
-    const order = boxes.filter((b) => b.flow === "fish"); // document order
-    return (order[order.findIndex((b) => b.id === id) + (dir === "down" ? 1 : -1)] ?? me).id;
+  if (me.depth === 2) {
+    const cells = findNode(root, me.parent!)!.children, i = cells.findIndex((c) => c.id === id);
+    if (dir === "left") return (cells[i - 1] ?? findNode(root, me.parent!)!).id;
+    if (dir === "right") return (cells[i + 1] ?? cells[i]).id;
+    return dir === "down" ? firstKid() : id;
   }
-  if (me.flow === "tree") {
-    if (dir === "left") return me.parent ?? id;
-    if (dir === "right") return firstKid();
-    const rows = boxes.filter((b) => b.flow === "tree").sort((a, b) => a.y - b.y);
-    return (rows[rows.findIndex((b) => b.id === id) + (dir === "down" ? 1 : -1)] ?? me).id;
+  const order = boxes.filter((b) => b.flow === "rmatrix"); // document order: a cell's stack follows the cell
+  if (dir === "left" || dir === "up") return me.parent ?? id;
+  const next = order[order.findIndex((b) => b.id === id) + 1];
+  return dir === "down" && next && next.depth >= 3 ? next.id : id;
+}
+
+/** Org chart: up to the parent, down to the first child, sideways along the row. */
+function navDown({ boxes, id, me, dir, firstKid }: Nav): string {
+  if (dir === "up") return me.parent ?? id;
+  if (dir === "down") return firstKid();
+  const row = boxes.filter((b) => b.flow === "down" && b.depth === me.depth).sort((a, b) => a.x - b.x);
+  return (row[row.findIndex((b) => b.id === id) + (dir === "right" ? 1 : -1)] ?? me).id;
+}
+
+/** Timeline and matrix: sideways along the line, then into and through the stacks hanging off it. */
+function navLine({ root, boxes, id, me, dir, firstKid }: Nav): string {
+  const stops = boxes.filter((b) => b.flow === me.flow && b.depth <= 1); // the head, then the topics on the line
+  if (me.depth <= 1) {
+    if (dir === "left" || dir === "right") return (stops[stops.findIndex((b) => b.id === id) + (dir === "right" ? 1 : -1)] ?? me).id;
+    const k = root.children.filter((c) => !c.float).findIndex((c) => c.id === id);
+    return me.depth === 1 && (dir === "down") === (me.flow === "matrix" || k % 2 === 0) ? firstKid() : id; // into the stack, on the side it hangs
   }
+  if (dir === "left") return me.parent ?? id;
+  if (dir === "right") return firstKid();
+  const order = boxes.filter((b) => b.flow === me.flow); // document order
+  const outward = dir === (me.y > 0 ? "down" : "up");
+  const next = order[order.findIndex((b) => b.id === id) + (outward ? 1 : -1)];
+  return (next && next.depth >= (outward ? 2 : 1) ? next : me).id;
+}
+
+/** Fishbone: right towards the head, left into the bones, up and down in document order. */
+function navFish({ boxes, id, me, dir, firstKid }: Nav): string {
+  if (dir === "right") return me.parent ?? id;
+  if (dir === "left") return firstKid();
+  const order = boxes.filter((b) => b.flow === "fish"); // document order
+  return (order[order.findIndex((b) => b.id === id) + (dir === "down" ? 1 : -1)] ?? me).id;
+}
+
+/** Tree chart: left to the parent, right to the first child, up and down by row. */
+function navTree({ boxes, id, me, dir, firstKid }: Nav): string {
+  if (dir === "left") return me.parent ?? id;
+  if (dir === "right") return firstKid();
+  const rows = boxes.filter((b) => b.flow === "tree").sort((a, b) => a.y - b.y);
+  return (rows[rows.findIndex((b) => b.id === id) + (dir === "down" ? 1 : -1)] ?? me).id;
+}
+
+/** Mind map: sideways away from or towards the centre, up and down among topics at the same depth on the same side. */
+function navMap({ root, boxes, id, me, dir }: Nav): string {
   if (dir === "left" || dir === "right") {
     const toward = dir === "right" ? 1 : -1;
     const n = findNode(root, id)!;
