@@ -1,29 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Box, Node, addChild, addSibling, clone, findNode, discard, layout, mk, moveAll, neighbour, parentOf, patch, patchAll, rename,
-  reveal, search, thumbW, toMarkdown, toggle, validImage, visibleIds,
+  Box, Node, addChild, addSibling, clone, discard, layout, mk, moveAll, neighbour, parentOf, patch, patchAll, rename,
+  reveal, search, toMarkdown, toggle,
 } from "./model";
 import { exportXmind } from "./xmind";
 import { toOpml } from "./outline-io";
 import { toFreemind } from "./freemind";
 import { toMindmanager } from "./mindmanager";
 import { downscale } from "./image";
-import { TEMPLATES } from "./templates";
 import { THEMES, customTheme } from "./theme";
-import { Menu } from "./Menu";
 import { Opened, baseName, confirmDiscard, docBytes, download, extOf, keepsPath, loadRecent, parseDocReport, pickImage, pickOpen, pickSavePath, pushRecent, readPath, saveRecent, writePath } from "./files";
-import { Book, bookJson, parseBook, sheetTitle } from "./book";
+import { Book, bookJson, parseBook } from "./book";
 import { clearTab, saveTab, setUnsaved, wasUnsaved } from "./recovery";
-import { branchD, braces, mapSvg, mapToPdf, mapToPng, relD } from "./export";
+import { mapSvg, mapToPdf, mapToPng } from "./export";
 import Outline from "./Outline";
 import { normalizeUrl } from "./links";
-import { prioColors } from "./task";
-import { textStyle } from "./textstyle";
 import Panel from "./Panel";
 import { S, Sheets, emptyHist, parkSheets, pushPast, recordEdit, redoStep, sheetState, undoStep, withSheetAdded, withSheetDeleted } from "./history";
-import RichEdit from "./RichEdit";
-import { runStyle, validRuns } from "./rich";
-import { addSummary, canSummarize, editSummary, removeSummary, siblingSpan, summaryD, summaryGeo } from "./summary";
+import { addSummary, canSummarize, editSummary, removeSummary, siblingSpan, summaryGeo } from "./summary";
+import Toolbar, { ExportKind } from "./Toolbar";
+import SheetTabs from "./SheetTabs";
+import Topic from "./Topic";
+import { Bounds, Edges, Hud, Marquee, SummaryLabel } from "./MapParts";
+import { isTauri, useCloseGuard, useEscapeToClose, useFullscreenExit, useWheelZoom, useWindowTitle } from "./useWindow";
 
 
 
@@ -37,8 +36,6 @@ const load = (primary: boolean, restored?: string): Book => {
     return { roots: [{ ...mk("Central topic"), children: [mk("Branch 1"), mk("Branch 2")] }], cur: 0 };
   }
 };
-
-const isTauri = "__TAURI_INTERNALS__" in window;
 
 async function saveFile(name: string, ext: string, content: string | Uint8Array) {
   const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
@@ -302,15 +299,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   };
   const newDoc = () => startFrom({ ...mk("Central topic"), children: [mk("Branch 1"), mk("Branch 2")] });
 
-  // The window title shows the file name, with a bullet while there are unsaved changes.
-  useEffect(() => {
-    const name = docPath ? baseName(docPath) : docName ?? "Untitled";
-    const title = `${dirty ? "• " : ""}${name} — Cartocortex`;
-    onMeta(name, dirty);
-    if (!active) return;
-    document.title = title;
-    if (isTauri) import("@tauri-apps/api/window").then((w) => w.getCurrentWindow().setTitle(title)).catch(() => {});
-  }, [docPath, docName, dirty, active]);
+  useWindowTitle(docPath, docName, dirty, active, onMeta);
 
   // Custom theme colours preview live; half a second after the last change they are saved as one undo step.
   useEffect(() => {
@@ -329,34 +318,9 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
       alert(`Could not add the picture: ${(e as Error).message}`);
     }
   };
-  useEffect(() => {
-    if (!preview || !active) return;
-    const close = (e: KeyboardEvent) => e.key === "Escape" && setPreview(null);
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [preview]);
+  useEscapeToClose(preview, active, () => setPreview(null));
 
-  // Ask before closing the window with unsaved changes.
-  useEffect(() => {
-    if (!isTauri) {
-      const warn = (e: BeforeUnloadEvent) => dirtyRef.current && e.preventDefault();
-      window.addEventListener("beforeunload", warn);
-      return () => window.removeEventListener("beforeunload", warn);
-    }
-    let off: (() => void) | undefined, stopped = false;
-    import("@tauri-apps/api/window")
-      .then((w) =>
-        w.getCurrentWindow().onCloseRequested(async (e) => {
-          if (dirtyRef.current && !(await confirmDiscard())) e.preventDefault();
-        }),
-      )
-      .then((un) => (stopped ? un() : (off = un)))
-      .catch(() => {});
-    return () => {
-      stopped = true;
-      off?.();
-    };
-  }, []);
+  useCloseGuard(dirtyRef);
 
   // Other sheets sit in `sheets` with their own undo history; the open one is `s`, folded back in by `park`.
   const park = (): Sheets => parkSheets(sheets, s);
@@ -389,6 +353,23 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     }
   };
 
+  const exportAs = (kind: ExportKind) => {
+    if (kind === "png" || kind === "pdf") return exportImage(kind);
+    if (kind === "md") return saveFile(fileName("md"), "md", toMarkdown(s.root));
+    const write = { xmind: exportXmind, opml: toOpml, mm: toFreemind, mmap: toMindmanager }[kind];
+    return saveFile(fileName(kind), kind, write(park().roots));
+  };
+  const chooseTheme = (id: string) => {
+    setDraft(null);
+    // Choosing "Custom" starts from the colours you are looking at now.
+    setDocProp(id === "custom" && !s.root.themeColors ? { theme: id, themeColors: [theme.root, ...theme.palette.slice(0, 6)] } : { theme: id });
+  };
+  const summary = () => {
+    const span = siblingSpan(s.root, ids);
+    if (span) commit((r) => addSummary(r, span[0], span[1]));
+    else setSummarizing(!summarizing);
+  };
+
   const fitTo = (bs: Box[]) => {
     const el = stage.current;
     if (!el || !el.clientWidth || !bs.length) return; // hidden while the outline is showing
@@ -419,11 +400,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
   useEffect(() => {
     if (present !== null) fitTo(boxes.filter((b) => b.branch < 0 || b.branch === present - 1));
   }, [present, boxes, mode]);
-  useEffect(() => {
-    const onFs = () => document.fullscreenElement || setPresent(null);
-    document.addEventListener("fullscreenchange", onFs);
-    return () => document.removeEventListener("fullscreenchange", onFs);
-  }, []);
+  useFullscreenExit(() => setPresent(null));
 
   const nextHit = () => {
     if (!hits.length) return;
@@ -480,20 +457,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     return () => window.removeEventListener("keydown", onKey);
   });
 
-  // Wheel pans; ctrl/cmd+wheel (and trackpad pinch) zooms. Needs a non-passive listener.
-  useEffect(() => {
-    const el = stage.current!;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      setView((v) =>
-        e.ctrlKey || e.metaKey
-          ? { ...v, k: Math.min(3, Math.max(0.25, v.k * Math.exp(-e.deltaY * 0.01))) }
-          : { ...v, x: v.x - e.deltaX, y: v.y - e.deltaY },
-      );
-    };
-    el.addEventListener("wheel", onWheel, { passive: false });
-    return () => el.removeEventListener("wheel", onWheel);
-  }, []);
+  useWheelZoom(stage, setView);
 
   // Keep the selected node on screen.
   useEffect(() => {
@@ -569,129 +533,79 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
     setGroup([]);
   };
 
+  /** Pointer down on a topic: finish a pending summary, topic link or relationship, else select it (and start dragging a floating one). */
+  const pressTopic = (e: React.PointerEvent, b: Box, n: Node) => {
+    e.stopPropagation();
+    setRelSel(null);
+    setSumSel(null);
+    if (summarizing) {
+      setSummarizing(false);
+      if (canSummarize(s.root, s.sel, b.id)) commit((r) => addSummary(r, s.sel, b.id));
+      return;
+    }
+    if (pickingTopic) {
+      setPickingTopic(false);
+      if (b.id !== s.sel) commit((r) => patch(r, s.sel, { topicLink: b.id }));
+      return;
+    }
+    if (linking && b.id !== s.sel) return linkTo(b.id);
+    if (e.shiftKey || e.metaKey || e.ctrlKey) {
+      const has = picked.has(b.id);
+      const next = has ? ids.filter((x) => x !== b.id) : [...ids, b.id];
+      setGroup(next);
+      return setS((p) => ({ ...p, sel: has ? (next.at(-1) ?? p.sel) : b.id, edit: null }));
+    }
+    if (!picked.has(b.id)) setGroup([]); // pressing inside a multi-selection keeps it, so the whole group can be dragged
+    setS((p) => ({ ...p, sel: b.id, edit: p.edit === b.id ? p.edit : null }));
+    if (n.float && s.edit !== b.id) startFloatDrag(e, b);
+  };
+
+  const visible = boxes.filter((b) => shown(b.id));
+  const visibleSums = sums.filter(({ x }) => shown(x.from) && shown(x.to));
   const rels = (s.root.rels ?? []).filter((r) => byId[r.from] && byId[r.to] && shown(r.from) && shown(r.to));
   const bounds = (s.root.bounds ?? []).filter((id) => byId[id] && shown(id));
 
   return (
     <div className={`app${present !== null ? " present" : ""}`} style={{ "--accent": theme.accent } as React.CSSProperties}>
-      <div className="toolbar">
-        <Menu label="File" items={[
-          { label: "New map", kbd: "⌘N", on: newDoc },
-          { label: "Open…", kbd: "⌘O", on: () => open() },
-          { label: "Save", kbd: "⌘S", on: () => saveDoc() },
-          ...(isTauri ? [{ label: "Save as…", kbd: "⇧⌘S", on: () => saveDoc(true) }] : []),
-          { heading: "New from template" },
-          ...TEMPLATES.map((x) => ({ label: x.name, on: () => startFrom(x.build()) })),
-          ...(isTauri && recent.length ? [{ heading: "Recent" }, ...recent.map((p) => ({ label: baseName(p), title: p, on: () => open(p) }))] : []),
-          { heading: "Export" },
-          { label: "XMind (.xmind)", on: () => saveFile(fileName("xmind"), "xmind", exportXmind(park().roots)) },
-          { label: "Markdown (.md)", on: () => saveFile(fileName("md"), "md", toMarkdown(s.root)) },
-          { label: "OPML (.opml)", on: () => saveFile(fileName("opml"), "opml", toOpml(park().roots)) },
-          { label: "FreeMind (.mm)", on: () => saveFile(fileName("mm"), "mm", toFreemind(park().roots)) },
-          { label: "MindManager (.mmap)", on: () => saveFile(fileName("mmap"), "mmap", toMindmanager(park().roots)) },
-          { label: "Image (.png)", on: () => exportImage("png") },
-          { label: "Document (.pdf)", on: () => exportImage("pdf") },
-        ]} />
-        <Menu label="Insert" items={[
-          { label: "Child topic", kbd: "Tab", on: newChild },
-          { label: "Sibling topic", kbd: "↵", on: newSibling },
-          { label: "Floating topic", title: "Free-standing topic (or double-click the canvas)", on: floatAtCentre },
-          "-",
-          { label: linking ? "Relationship: pick the target…" : "Relationship", title: "Choose this, then click the target topic", on: () => setLinking(!linking) },
-          { label: "Boundary", checked: !!s.root.bounds?.includes(s.sel), on: toggleBound },
-          {
-            label: summarizing ? "Summary: pick the range end…" : "Summary",
-            title: "Select several sibling topics first, or choose this and then click the last topic of the range",
-            on: () => {
-              const span = siblingSpan(s.root, ids);
-              if (span) commit((r) => addSummary(r, span[0], span[1]));
-              else setSummarizing(!summarizing);
-            },
-          },
-        ]} />
-        <Menu label="View" items={[
-          { heading: "Structure" },
-          ...([["right", "Logic (right)"], ["left", "Logic (left)"], ["map", "Map (both sides)"], ["map-ccw", "Map (anticlockwise)"], ["down", "Org chart (down)"], ["up", "Org chart (up)"], ["tree", "Tree (right)"], ["tree-left", "Tree (left)"], ["fish", "Fishbone (head right)"], ["fish-left", "Fishbone (head left)"], ["line", "Timeline (horizontal)"], ["vline", "Timeline (vertical)"], ["brace", "Brace (right)"], ["brace-left", "Brace (left)"], ["matrix", "Matrix (columns)"], ["matrix-row", "Matrix (rows)"]] as const).map(([v, l]) => ({
-            label: l, checked: (s.root.layout ?? "right") === v, on: () => setDocProp({ layout: v }),
-          })),
-          { heading: "Theme" },
-          ...[...Object.entries(THEMES).map(([id, t]) => [id, t.name]), ["custom", "Custom…"]].map(([id, name]) => ({
-            label: name, checked: (s.root.theme ?? "classic") === id,
-            on: () => {
-              setDraft(null);
-              // Choosing "Custom" starts from the colours you are looking at now.
-              setDocProp(id === "custom" && !s.root.themeColors ? { theme: id, themeColors: [theme.root, ...theme.palette.slice(0, 6)] } : { theme: id });
-            },
-          })),
-          "-",
-          { label: "Outline view", checked: mode === "outline", on: () => setMode(mode === "map" ? "outline" : "map") },
-          { label: "Side panel", checked: panel, on: () => setPanel(!panel) },
-          { label: "Fit map to window", disabled: mode === "outline", on: fit },
-          { label: "Present", on: startPresenting },
-        ]} />
-        <span className="sep" />
-        <button onClick={undo} disabled={!s.past.length} title="Undo (⌘Z)">↶ Undo</button>
-        <button onClick={redo} disabled={!s.future.length} title="Redo (⇧⌘Z)">↷ Redo</button>
-        <button onClick={del} title="Delete the selected topic (⌫)">Delete</button>
-        <span className="grow" />
-        <input
-          ref={searchBox}
-          className="search"
-          placeholder={`Find ⌘F${q ? ` (${hits.length})` : ""}`}
-          value={q}
-          onChange={(e) => (setQ(e.target.value), setHit(-1))}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") nextHit();
-            if (e.key === "Escape") (setQ(""), e.currentTarget.blur());
-          }}
-        />
-        <button className={dirty ? "on" : ""} onClick={() => saveDoc()} title={dirty ? "Save: unsaved changes (⌘S)" : "Save (⌘S)"}>Save</button>
-        {autosaveOff && <span className="warn" title="The browser storage is full, so no recovery copy is kept. Save to a file.">Autosave is off: save to a file</span>}
-      </div>
-      <div className="tabs">
-        {sheets.roots.map((r0, i) => {
-          const r = i === sheets.cur ? s.root : r0;
-          return (
-            <div
-              key={r0.id}
-              className={`tab${i === sheets.cur ? " on" : ""}`}
-              onClick={() => switchSheet(i)}
-              onDoubleClick={() => (switchSheet(i), setRenaming(i))}
-              onMouseLeave={() => delAsk === i && setDelAsk(null)}
-            >
-              {renaming === i ? (
-                <input
-                  autoFocus
-                  defaultValue={sheetTitle(r, i)}
-                  onClick={(e) => e.stopPropagation()}
-                  onFocus={(e) => e.target.select()}
-                  onBlur={(e) => {
-                    setRenaming(null);
-                    if (e.target.value.trim() !== sheetTitle(r, i)) setDocProp({ title: e.target.value.trim() || undefined });
-                  }}
-                  onKeyDown={(e) => {
-                    e.stopPropagation();
-                    if (e.key === "Enter") e.currentTarget.blur();
-                    if (e.key === "Escape") setRenaming(null);
-                  }}
-                />
-              ) : (
-                <span>{sheetTitle(r, i)}</span>
-              )}
-              {sheets.roots.length > 1 && (
-                <button
-                  className="x"
-                  title={delAsk === i ? "Click again to delete this sheet" : "Delete sheet"}
-                  onClick={(e) => (e.stopPropagation(), delAsk === i ? deleteSheet(i) : setDelAsk(i))}
-                >
-                  {delAsk === i ? "Delete?" : "×"}
-                </button>
-              )}
-            </div>
-          );
-        })}
-        <button className="add" onClick={addSheet} title="New sheet">+</button>
-      </div>
+      <Toolbar
+        desktop={isTauri}
+        recent={recent}
+        layout={s.root.layout ?? "right"}
+        theme={s.root.theme ?? "classic"}
+        bounded={!!s.root.bounds?.includes(s.sel)}
+        linking={linking}
+        summarizing={summarizing}
+        outline={mode === "outline"}
+        panel={panel}
+        canUndo={!!s.past.length}
+        canRedo={!!s.future.length}
+        dirty={dirty}
+        autosaveOff={autosaveOff}
+        query={q}
+        hits={hits.length}
+        searchBox={searchBox}
+        on={{
+          newDoc, open, save: saveDoc, startFrom, exportAs, newChild, newSibling, floatAtCentre,
+          toggleLinking: () => setLinking(!linking), toggleBound, summary,
+          setLayout: (v) => setDocProp({ layout: v }), chooseTheme,
+          toggleOutline: () => setMode(mode === "map" ? "outline" : "map"), togglePanel: () => setPanel(!panel),
+          fit, present: startPresenting, undo, redo, del,
+          search: (v) => (setQ(v), setHit(-1)), nextHit, clearSearch: () => setQ(""),
+        }}
+      />
+      <SheetTabs
+        roots={sheets.roots}
+        live={s.root}
+        cur={sheets.cur}
+        renaming={renaming}
+        setRenaming={setRenaming}
+        delAsk={delAsk}
+        setDelAsk={setDelAsk}
+        switchSheet={switchSheet}
+        deleteSheet={deleteSheet}
+        addSheet={addSheet}
+        rename={(title) => setDocProp({ title })}
+      />
       <div className="main">
         {mode === "outline" && <Outline root={s.root} sel={s.sel} commit={commit} onSelect={(id) => setS((p) => (p.sel === id ? p : { ...p, sel: id }))} />}
         <div
@@ -704,169 +618,50 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
             newFloat((e.clientX - r.left - view.x) / view.k - 28, (e.clientY - r.top - view.y) / view.k - 17);
           }} style={mode === "outline" ? { display: "none" } : undefined}>
           <div className="world" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.k})` }}>
-            {bounds.map((id) => {
-              const bs = visibleIds(byNode[id]).map((x) => byId[x]);
-              const x0 = Math.min(...bs.map((b) => b.x)) - 12, y0 = Math.min(...bs.map((b) => b.y)) - 12;
-              const x1 = Math.max(...bs.map((b) => b.x + b.w)) + 12, y1 = Math.max(...bs.map((b) => b.y + b.h)) + 12;
-              return <div key={id} className="bound" style={{ left: x0, top: y0, width: x1 - x0, height: y1 - y0, "--c": colorOf(byId[id]) } as React.CSSProperties} />;
-            })}
-            <svg className="edges">
-              <defs>
-                <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
-                  <path d="M0 0L10 5L0 10z" style={{ fill: "var(--muted)", stroke: "none" }} />
-                </marker>
-              </defs>
-              {boxes.filter((b) => b.parent && b.flow !== "brace" && shown(b.id)).map((b) => {
-                return <path key={b.id} style={{ stroke: colorOf(b) }} d={branchD(b, byId[b.parent!])} />;
-              })}
-              {braces(boxes.filter((b) => shown(b.id))).map((g) => (
-                <path key={`brace-${g.id}`} style={{ stroke: colorOf(byId[g.id]) }} d={g.d} />
-              ))}
-              {rels.map((r) => {
-                const d = relD(byId[r.from], byId[r.to]);
-                return (
-                  <g key={r.id}>
-                    <path className={`rel${relSel === r.id ? " sel" : ""}`} d={d} markerEnd="url(#arr)" />
-                    <path className="rel-hit" d={d} onPointerDown={(e) => (e.stopPropagation(), setRelSel(r.id))} />
-                  </g>
-                );
-              })}
-              {sums.filter(({ x }) => shown(x.from) && shown(x.to)).map(({ x, g }) => (
-                <path key={x.id} className={`sum${sumSel === x.id ? " sel" : ""}`} d={summaryD(g)} />
-              ))}
-            </svg>
-            {boxes.filter((b) => shown(b.id)).map((b) => {
+            <Bounds ids={bounds} byNode={byNode} byId={byId} colorOf={colorOf} />
+            <Edges boxes={visible} byId={byId} colorOf={colorOf} rels={rels} relSel={relSel} onRelPress={setRelSel} sums={visibleSums} sumSel={sumSel} />
+            {visible.map((b) => {
               const n = byNode[b.id];
               return (
-                <div
+                <Topic
                   key={b.id}
-                  className={`node${b.depth === 0 ? " root" : ""}${picked.has(b.id) ? " sel" : ""}${dragging === b.id ? " dragging" : ""}${n.color ? " filled" : ""}${b.side === -1 ? " left" : ""}${b.flow !== "right" ? ` flow-${b.flow}` : ""}${hits.includes(b.id) ? " hit" : ""}${present !== null && b.branch >= 0 && b.branch < present - 1 ? " dim" : ""} shape-${n.shape ?? "round"}`}
-                  style={{ left: b.x, top: b.y, width: b.w, height: b.h, "--c": colorOf(b) } as React.CSSProperties}
-                  data-id={b.id}
-                  draggable={b.depth > 0 && s.edit !== b.id && !n.float}
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    setRelSel(null);
-                    setSumSel(null);
-                    if (summarizing) {
-                      setSummarizing(false);
-                      if (canSummarize(s.root, s.sel, b.id)) commit((r) => addSummary(r, s.sel, b.id));
-                      return;
-                    }
-                    if (pickingTopic) {
-                      setPickingTopic(false);
-                      if (b.id !== s.sel) commit((r) => patch(r, s.sel, { topicLink: b.id }));
-                      return;
-                    }
-                    if (linking && b.id !== s.sel) return linkTo(b.id);
-                    if (e.shiftKey || e.metaKey || e.ctrlKey) {
-                      const has = picked.has(b.id);
-                      const next = has ? ids.filter((x) => x !== b.id) : [...ids, b.id];
-                      setGroup(next);
-                      return setS((p) => ({ ...p, sel: has ? (next.at(-1) ?? p.sel) : b.id, edit: null }));
-                    }
-                    if (!picked.has(b.id)) setGroup([]); // pressing inside a multi-selection keeps it, so the whole group can be dragged
-                    setS((p) => ({ ...p, sel: b.id, edit: p.edit === b.id ? p.edit : null }));
-                    if (n.float && s.edit !== b.id) startFloatDrag(e, b);
-                  }}
+                  b={b}
+                  n={n}
+                  color={colorOf(b)}
+                  selected={picked.has(b.id)}
+                  dragging={dragging === b.id}
+                  hit={hits.includes(b.id)}
+                  dimmed={present !== null && b.branch >= 0 && b.branch < present - 1}
+                  editing={s.edit === b.id}
+                  linkTarget={n.topicLink ? where(n.topicLink) : null}
+                  onPointerDown={(e) => pressTopic(e, b, n)}
                   onClick={(e) => multi && !(e.shiftKey || e.metaKey || e.ctrlKey) && picked.has(b.id) && setGroup([])}
                   onDoubleClick={() => setS((p) => ({ ...p, edit: b.id }))}
-                  onDragStart={(e) => e.dataTransfer.setData("text/plain", b.id)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => {
-                    const d = e.dataTransfer.getData("text/plain");
-                    commit((r) => moveAll(r, picked.has(d) ? ids : [d], b.id), d);
-                  }}
-                >
-                  {n.icon && <span className="mark">{n.icon}</span>}
-                  {validImage(n.image) && (
-                    <img className="thumb" alt="" src={n.image.src} style={{ width: thumbW(n.image) }} title="Show the picture" onClick={(e) => (e.stopPropagation(), setPreview(n.image!.src))} />
-                  )}
-                  {n.priority ? (
-                    <span className="prio" title={`Priority ${n.priority}`} style={{ background: prioColors(n.priority).bg, color: prioColors(n.priority).fg }}>
-                      {n.priority}
-                    </span>
-                  ) : null}
-                  {n.progress != null && (
-                    <span className="prog" title={`${n.progress}% done`} style={{ "--p": n.progress } as React.CSSProperties}>
-                      {n.progress >= 100 ? "✓" : ""}
-                    </span>
-                  )}
-                  {s.edit === b.id ? (
-                    <RichEdit
-                      autoFocus
-                      text={n.text}
-                      runs={n.runs}
-                      style={textStyle(n)}
-                      onCommit={(text, runs, changed) => (changed ? commit((r) => patch(r, b.id, { text, runs })) : setS((p) => ({ ...p, edit: null })))}
-                      onCancel={() => setS((p) => ({ ...p, edit: null }))}
-                    />
-                  ) : (
-                    <span style={textStyle(n)}>
-                      {validRuns(n.text, n.runs)?.map((r, k) => <span key={k} style={runStyle(r)}>{r.t}</span>) ?? (n.text || "…")}
-                    </span>
-                  )}
-                  {n.note && <span className="badge" title={n.note}>📝</span>}
-                  {n.link && (
-                    <span className="badge link" title={`Open ${n.link}`} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => (e.stopPropagation(), openLink(n.link!))}>
-                      🔗
-                    </span>
-                  )}
-                  {n.topicLink && where(n.topicLink) && (
-                    <span
-                      className="badge link"
-                      title={`Go to “${where(n.topicLink)!.node.text || "…"}”`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => (e.stopPropagation(), goTo(n.topicLink!))}
-                    >
-                      ↪
-                    </span>
-                  )}
-                  {n.children.length > 0 && (
-                    <button
-                      className="fold"
-                      title={n.collapsed ? "Expand" : "Collapse"}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => commit((r) => toggle(r, b.id))}
-                    >
-                      {n.collapsed ? n.children.length : "‹"}
-                    </button>
-                  )}
-                </div>
+                  onDrop={(d) => commit((r) => moveAll(r, picked.has(d) ? ids : [d], b.id), d)}
+                  onCommit={(text, runs, changed) => (changed ? commit((r) => patch(r, b.id, { text, runs })) : setS((p) => ({ ...p, edit: null })))}
+                  onCancel={() => setS((p) => ({ ...p, edit: null }))}
+                  onPreview={setPreview}
+                  onOpenLink={openLink}
+                  onGoTo={() => goTo(n.topicLink!)}
+                  onToggle={() => commit((r) => toggle(r, b.id))}
+                />
               );
             })}
-            {sums.filter(({ x }) => shown(x.from) && shown(x.to)).map(({ x, g }) => (
-              <div
+            {visibleSums.map(({ x, g }) => (
+              <SummaryLabel
                 key={x.id}
-                className={`node sumlabel${sumSel === x.id ? " sel" : ""}`}
-                style={{ left: g.label.x, top: g.label.y, width: g.label.w, height: g.label.h }}
-                onPointerDown={(e) => (e.stopPropagation(), setSumSel(x.id), setRelSel(null))}
-                onDoubleClick={() => setSumEdit(x.id)}
-              >
-                {sumEdit === x.id ? (
-                  <input
-                    autoFocus
-                    defaultValue={x.text}
-                    onFocus={(e) => e.target.select()}
-                    onBlur={(e) => (setSumEdit(null), e.target.value !== x.text && commit((r) => editSummary(r, x.id, e.target.value)))}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                      if (e.key === "Escape") setSumEdit(null);
-                    }}
-                  />
-                ) : (
-                  <span>{x.text || "…"}</span>
-                )}
-              </div>
+                x={x}
+                g={g}
+                selected={sumSel === x.id}
+                editing={sumEdit === x.id}
+                onPress={() => (setSumSel(x.id), setRelSel(null))}
+                onStartEdit={() => setSumEdit(x.id)}
+                onEndEdit={(text) => (setSumEdit(null), text !== x.text && commit((r) => editSummary(r, x.id, text)))}
+                onCancel={() => setSumEdit(null)}
+              />
             ))}
           </div>
-          {marq && (
-            <div
-              className="marquee"
-              style={{ left: Math.min(marq.x0, marq.x1), top: Math.min(marq.y0, marq.y1), width: Math.abs(marq.x1 - marq.x0), height: Math.abs(marq.y1 - marq.y0) }}
-            />
-          )}
+          {marq && <Marquee m={marq} />}
         </div>
         {panel && (
           <Panel
@@ -893,14 +688,7 @@ export default function App({ active, primary, tabId, restored, openPath, onMeta
           <img src={preview} alt="" />
         </div>
       )}
-      {present !== null && (
-        <div className="hud">
-          <button onClick={() => setPresent(Math.max(0, present - 1))}>←</button>
-          <span>{present + 1} / {steps}</span>
-          <button onClick={() => setPresent(Math.min(steps - 1, present + 1))}>→</button>
-          <button onClick={stopPresenting}>Exit</button>
-        </div>
-      )}
+      {present !== null && <Hud present={present} steps={steps} go={setPresent} stop={stopPresenting} />}
     </div>
   );
 }
