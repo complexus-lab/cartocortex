@@ -216,44 +216,23 @@ const rangeOf = (r: string | undefined) => {
   return m ? ([Number(m[1]), Number(m[2])] as const) : null;
 };
 
+/** Reads one XMind topic and everything below it. Floating topics are kept only under the central topic. */
 const fromX = (t: XTopic, ids: Map<string, string>, rep: Report, acc: Acc, pic: Pictures, isRoot = false): Node => {
   if (isRoot) acc.rootClass = t.structureClass ?? "";
   const own = isRoot ? undefined : topicStructure(t.structureClass ?? "", acc.rootClass ?? "");
   if (own === "drop") rep.add("structures set on individual topics dropped");
-  const children = (t.children?.attached ?? []).map((c) => fromX(c, ids, rep, acc, pic));
-  // Floating topics hang off the central topic; elsewhere XMind has none and neither do we.
-  const floating = t.children?.detached ?? [];
-  if (isRoot) children.push(...floating.map((f) => ({ ...fromX(f, ids, rep, acc, pic), float: { x: f.position?.x ?? 0, y: f.position?.y ?? 0 } })));
-  else rep.add("floating topics dropped", floating.length);
-  for (const sm of t.summaries ?? []) {
-    const r = rangeOf(sm.range), from = r && children[r[0]], to = r && children[r[1]];
-    const title = (t.children?.summary ?? []).find((x) => x.id === sm.topicId)?.title;
-    if (from && to && title != null) acc.sums.push({ id: crypto.randomUUID(), from: from.id, to: to.id, text: title });
-    else rep.add("summaries dropped");
-  }
+  const children = childrenOf(t, ids, rep, acc, pic, isRoot);
+  summariesOf(t, children, rep, acc);
   const markerIds = (t.markers ?? []).map((m) => m.markerId); // other marker kinds (flags, symbols…) are dropped
   const sp = t.style?.properties ?? {};
-  rep.add("markers with no counterpart dropped", lostMarkers(markerIds));
-  rep.add("labels dropped", t.labels?.length ?? 0);
-  const image = pic(t);
-  rep.add("rich-text notes flattened to plain text", t.notes?.html ? 1 : 0);
-  rep.add("topic styles other than bold, italic, strike, text colour and fill dropped", Object.keys(sp).some((k) => !HANDLED_STYLE.has(k)) ? 1 : 0);
-  const color = hex(sp["fo:color"]?.slice(0, 7)); // XMind may append an alpha pair
-  const fill = hex(sp["svg:fill"]?.slice(0, 7));
-  const to = topicHref(t.href);
-  const link = t.href && !to && normalizeUrl(t.href) ? t.href : null; // only links that are safe to open
-  if (t.href && !to && !link) rep.add("links with an unsafe or unknown address dropped");
+  const image = pictureAndLosses(t, markerIds, sp, rep, pic);
   const node: Node = {
     id: crypto.randomUUID(),
     text: t.title ?? "",
     children,
-    ...(to ? { topicLink: to } : link ? { link } : {}),
+    ...linkOf(t.href, rep),
     ...fromMarkers(markerIds),
-    ...(sp["fo:font-weight"] === "bold" || Number(sp["fo:font-weight"]) >= 600 ? { bold: true } : {}),
-    ...(sp["fo:font-style"] === "italic" ? { italic: true } : {}),
-    ...(sp["fo:text-decoration"]?.includes("line-through") ? { strike: true } : {}),
-    ...(color ? { textColor: color } : {}),
-    ...(fill ? { color: fill } : {}),
+    ...textStyleOf(sp),
     ...(image ? { image } : {}),
     ...(t.notes?.plain?.content ? { note: t.notes.plain.content } : {}),
     ...(t.branch === "folded" && children.length ? { collapsed: true } : {}),
@@ -262,6 +241,57 @@ const fromX = (t: XTopic, ids: Map<string, string>, rep: Report, acc: Acc, pic: 
   acc.bounds.push(...boundTopics(node, t.boundaries ?? [], rep));
   ids.set(t.id, node.id); // lets links between topics find their new targets
   return node;
+};
+
+/** The attached children, then (on the central topic only) the floating ones at their canvas position. */
+const childrenOf = (t: XTopic, ids: Map<string, string>, rep: Report, acc: Acc, pic: Pictures, isRoot: boolean): Node[] => {
+  const children = (t.children?.attached ?? []).map((c) => fromX(c, ids, rep, acc, pic));
+  // Floating topics hang off the central topic; elsewhere XMind has none and neither do we.
+  const floating = t.children?.detached ?? [];
+  if (isRoot) children.push(...floating.map((f) => ({ ...fromX(f, ids, rep, acc, pic), float: { x: f.position?.x ?? 0, y: f.position?.y ?? 0 } })));
+  else rep.add("floating topics dropped", floating.length);
+  return children;
+};
+
+/** XMind summaries over a range of `children`, kept on the sheet's root; one whose range or title is missing is dropped. */
+const summariesOf = (t: XTopic, children: Node[], rep: Report, acc: Acc) => {
+  for (const sm of t.summaries ?? []) {
+    const r = rangeOf(sm.range), from = r && children[r[0]], to = r && children[r[1]];
+    const title = (t.children?.summary ?? []).find((x) => x.id === sm.topicId)?.title;
+    if (from && to && title != null) acc.sums.push({ id: crypto.randomUUID(), from: from.id, to: to.id, text: title });
+    else rep.add("summaries dropped");
+  }
+};
+
+/** Counts what the topic carries that a map cannot keep, and reads its picture, in the order the import report lists them. */
+const pictureAndLosses = (t: XTopic, markerIds: string[], sp: Record<string, string>, rep: Report, pic: Pictures) => {
+  rep.add("markers with no counterpart dropped", lostMarkers(markerIds));
+  rep.add("labels dropped", t.labels?.length ?? 0);
+  const image = pic(t);
+  rep.add("rich-text notes flattened to plain text", t.notes?.html ? 1 : 0);
+  rep.add("topic styles other than bold, italic, strike, text colour and fill dropped", Object.keys(sp).some((k) => !HANDLED_STYLE.has(k)) ? 1 : 0);
+  return image;
+};
+
+/** Bold, italic, strike, text colour and fill from XMind's `style.properties`. */
+const textStyleOf = (sp: Record<string, string>): Partial<Node> => {
+  const color = hex(sp["fo:color"]?.slice(0, 7)); // XMind may append an alpha pair
+  const fill = hex(sp["svg:fill"]?.slice(0, 7));
+  return {
+    ...(sp["fo:font-weight"] === "bold" || Number(sp["fo:font-weight"]) >= 600 ? { bold: true } : {}),
+    ...(sp["fo:font-style"] === "italic" ? { italic: true } : {}),
+    ...(sp["fo:text-decoration"]?.includes("line-through") ? { strike: true } : {}),
+    ...(color ? { textColor: color } : {}),
+    ...(fill ? { color: fill } : {}),
+  };
+};
+
+/** A topic's href: a link to another topic, or a web link that is safe to open; anything else is dropped and counted. */
+const linkOf = (href: string | undefined, rep: Report): Partial<Node> => {
+  const to = topicHref(href);
+  const link = href && !to && normalizeUrl(href) ? href : null; // only links that are safe to open
+  if (href && !to && !link) rep.add("links with an unsafe or unknown address dropped");
+  return to ? { topicLink: to } : link ? { link } : {};
 };
 
 type XSheet = { id: string; class?: string; title?: string; rootTopic?: XTopic; relationships?: { id?: string; class?: string; end1Id?: string; end2Id?: string }[] };
